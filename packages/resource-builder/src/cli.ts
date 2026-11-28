@@ -1,0 +1,693 @@
+#!/usr/bin/env node
+/**
+ * `cybermp` — the project CLI.
+ *
+ * Thin wrappers around the library:
+ *
+ * - `init [dir]` renders the project template into an empty directory and
+ *   prints the commands that take it to a running server;
+ * - `build [dir]` runs {@link buildProject} (default: the current directory)
+ *   and prints the resources it wrote;
+ * - `check [dir]` runs {@link checkProject}, prints one line per issue and a
+ *   summary, and fails when any issue is an error.
+ *
+ * Output contract, because CI reads it:
+ *
+ * - `build` prints its one-line summary on stdout, nothing else;
+ * - `check` prints every issue on stderr as `<level> <code> <path>: <message>`
+ *   and its one-line summary on stdout, so stderr stays pure diagnostics;
+ * - exit `0` success (check: no errors), `1` validation or build failure,
+ *   `2` usage error.
+ */
+import { resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { RESOURCE_NAME_PATTERN, type Issue } from '@cybermp-community/addon';
+import { PACKAGE_MANAGERS, type PackageManager } from './addons/sources/npm.js';
+import { buildProject } from './build/index.js';
+import { checkProject, type CheckResult } from './check.js';
+import {
+  addAddon,
+  installProject,
+  listAddons,
+  removeAddon,
+  updateAddon,
+} from './commands/addons.js';
+import { ADDON_REALMS, type AddonRealm, createAddon } from './commands/create.js';
+import { initNextSteps, initProject } from './commands/init.js';
+import { BuilderError } from './errors.js';
+import { TYPES_MODES, type TypesMode } from './scaffold/types.js';
+import { loadConfig } from './config.js';
+import {
+  downloadServer,
+  hostPlatform,
+  readInstalledVersion,
+  type ServerPlatform,
+  serverDir,
+} from './server/download.js';
+import { runServer } from './server/run.js';
+
+/** No errors; warnings are reported but never fail a check. */
+const EXIT_OK = 0;
+/** Validation or build failure. */
+const EXIT_INVALID = 1;
+/** Bad invocation: unknown command, unknown option, surplus argument. */
+const EXIT_USAGE = 2;
+
+const USAGE = `cybermp: scaffold, build and check a CyberMP project
+
+Usage:
+  cybermp init [dir] [--template=<name>] [--types=<community|official>] [--pm=<pm>] [--no-install] [--no-lint] [--force]
+  cybermp create addon <name> [dir] [--realms=<client,server,shared,browser>] [--shared] [--types=<community|official|none>] [--no-install] [--pm=<pm>]
+  cybermp build [dir] [--filter=<resource>] [--no-browser] [--no-redscripts]
+  cybermp check [dir] [--no-redscripts]
+  cybermp add <spec> [dir] [--first|--before=<name>|--after=<name>] [--asset=<name|glob>] [--copy] [--pm=<pm>]
+  cybermp remove <name-or-package> [dir] [--pm=<pm>]
+  cybermp list [dir]
+  cybermp install [dir] [--pm=<pm>]
+  cybermp update [name] [dir] [--to=<tag>]
+  cybermp download [dir] [--platform=<win|linux>] [--version=<tag>] [--latest]
+  cybermp run [dir] [--prod]
+
+Commands:
+  init [dir]   Scaffold a project from the template shipped with this package
+               (default: the current directory), install dependencies and
+               print the next steps.
+  create addon <name> [dir]
+               Scaffold a local addon at addons/<name> in an existing project:
+               the package marker, resource.toml, the realms named by --realms
+               and the type packages pinned in the package's type table.
+  build [dir]  Resolve, build and materialize the project, then rewrite
+               server.toml and write .addons.json.
+  check [dir]  Validate the project: compare server.toml with the order a
+               build would write (the generated scripts first when they would
+               be built) and run the addon validator over every addon.
+  add <spec>   Install an addon from an npm package, a gh:/gl: release, an
+               http(s) archive URL or a local path, validate it and add it to
+               addons.order.
+  remove <n>   Remove a lock entry or an npm dependency and its addons.order
+               entry. Accepts a resource name or an npm package name.
+  list         Print the installed addons: name, version, source and order.
+  install      Install package-manager dependencies and restore release
+               addons recorded in cybermp.lock.json.
+  update [n]   Re-resolve releases (unless pinned), accept a new tag with
+               --to, and recompute the hash of local path addons.
+  download     Fetch the CyberMP server binaries for server.platforms into
+               workDir/mp/<platform>.
+  run          Start the downloaded server with the project as its cwd.
+
+Options:
+  --template=<name>    Project template to render (init; default: project-default).
+  --no-install         Skip the package manager install (init, create).
+  --no-lint            Leave the biome config and dependency out (init).
+  --types=<set>        Type packages to pin (init, create): community or
+                       official. Default: community, with the official package
+                       for a realm the typecheck gate blocked. \`none\` (create
+                       only) installs no package and stubs \`mp\` as \`unknown\`.
+  --realms=<list>      Addon realms to scaffold (create): a comma-separated
+                       subset of client, server, shared, browser; default
+                       client,server.
+  --shared             Include the shared realm (create).
+  --force              Scaffold into a non-empty directory (init).
+  --filter=<resource>  Build only the named resource.
+  --no-browser         Skip the browser (CEF) build of local addons.
+  --no-redscripts      Skip final_redscripts: build leaves it out, check accepts
+                       a list without it.
+  --first              Insert the addon first in addons.order.
+  --before=<name>      Insert the addon before an existing order entry.
+  --after=<name>       Insert the addon after an existing order entry.
+  --asset=<name|glob>  Pick the release archive when a release ships several.
+  --copy               Snapshot a local path into ./addons/<resource>.
+  --pm=<pm>            Package manager: pnpm, npm, yarn or bun.
+  --to=<tag>           Release tag to pin (update).
+  --platform=<win|linux>  Server platform to download for this run (download).
+  --version=<tag>      Server release tag to download (download).
+  --latest             Download the latest server release (download).
+  --prod               Start the server with NODE_ENV=production (run).
+  -h, --help           Show this help.
+
+Exit codes:
+  0  success (check: no errors)
+  1  validation or build failure
+  2  usage error
+`;
+
+/** Parsed flags; `parseArgs` guarantees the shape of each entry. */
+interface Flags {
+  help?: boolean;
+  template?: string;
+  'no-install'?: boolean;
+  'no-lint'?: boolean;
+  types?: string;
+  realms?: string;
+  shared?: boolean;
+  force?: boolean;
+  filter?: string;
+  'no-browser'?: boolean;
+  'no-redscripts'?: boolean;
+  /** Parsed only so `runBuild` can refuse it: watch mode is not implemented. */
+  watch?: boolean;
+  first?: boolean;
+  before?: string;
+  after?: string;
+  asset?: string;
+  copy?: boolean;
+  pm?: string;
+  to?: string;
+  platform?: string;
+  version?: string;
+  latest?: boolean;
+  prod?: boolean;
+}
+
+/** Flags each command understands; anything else is a usage error. */
+const COMMAND_FLAGS: Record<string, ReadonlySet<keyof Flags>> = {
+  init: new Set(['template', 'types', 'pm', 'no-install', 'no-lint', 'force']),
+  create: new Set(['realms', 'shared', 'types', 'no-install', 'pm']),
+  // `watch` is listed only so `runBuild` can refuse it with its own message;
+  // it is not a build option and is not advertised in the usage block.
+  build: new Set(['filter', 'no-browser', 'no-redscripts', 'watch']),
+  check: new Set(['no-redscripts']),
+  add: new Set(['first', 'before', 'after', 'asset', 'copy', 'pm']),
+  remove: new Set(['pm']),
+  list: new Set(),
+  install: new Set(['pm']),
+  update: new Set(['to']),
+  download: new Set(['platform', 'version', 'latest']),
+  run: new Set(['prod']),
+};
+
+async function main(): Promise<void> {
+  const options = readOptions(process.argv.slice(2));
+  if (options === undefined) return;
+
+  const { flags, positionals } = options;
+  if (flags.help === true) {
+    process.stdout.write(USAGE);
+    return;
+  }
+
+  const [command, ...args] = positionals;
+  if (command === undefined) {
+    usageError('a command is required');
+    return;
+  }
+
+  const allowed = COMMAND_FLAGS[command];
+  if (allowed === undefined) {
+    usageError(`unknown command \`${command}\``);
+    return;
+  }
+
+  const misplaced = (Object.keys(flags) as (keyof Flags)[]).find(
+    (flag) => !allowed.has(flag),
+  );
+  if (misplaced !== undefined) {
+    usageError(`\`${command}\` does not take \`--${misplaced}\``);
+    return;
+  }
+
+  if (flags.pm !== undefined && !isPackageManager(flags.pm)) {
+    usageError(`\`--pm=${flags.pm}\` is not one of ${PACKAGE_MANAGERS.join(', ')}`);
+    return;
+  }
+
+  if (flags.types !== undefined && !isTypesMode(flags.types)) {
+    usageError(`\`--types=${flags.types}\` is not one of ${TYPES_MODES.join(', ')}`);
+    return;
+  }
+
+  switch (command) {
+    case 'init':
+      await runInit(args, flags);
+      return;
+    case 'create':
+      await runCreate(args, flags);
+      return;
+    case 'build':
+      await runBuild(args, flags);
+      return;
+    case 'check':
+      await runCheck(args, flags);
+      return;
+    case 'add':
+      await runAdd(args, flags);
+      return;
+    case 'remove':
+      await runRemove(args, flags);
+      return;
+    case 'list':
+      await runList(args);
+      return;
+    case 'install':
+      await runInstall(args, flags);
+      return;
+    case 'update':
+      await runUpdate(args, flags);
+      return;
+    case 'download':
+      await runDownload(args, flags);
+      return;
+    case 'run':
+      await runServe(args, flags);
+      return;
+  }
+}
+
+/**
+ * `init` — scaffold a project and print the next steps.
+ *
+ * Every flag is optional: with no positional the current directory is
+ * scaffolded, which is why `init .` must also work (`--force` aside, only an
+ * empty directory is accepted).
+ */
+async function runInit(args: string[], flags: Flags): Promise<void> {
+  const [dir, ...surplus] = args;
+  if (surplus.length > 0) {
+    usageError('`init` takes at most one directory');
+    return;
+  }
+  if (flags.types === 'none') {
+    usageError(
+      '`init` does not take `--types=none`; scaffold the project with a type set and use ' +
+        '`create addon --types=none` for an untyped addon inside it',
+    );
+    return;
+  }
+
+  const report = await initProject({
+    dir: dir ?? '.',
+    template: flags.template,
+    pm: flags.pm,
+    install: flags['no-install'] !== true,
+    lint: flags['no-lint'] !== true,
+    types: typesMode(flags),
+    force: flags.force === true,
+  });
+  process.stdout.write(initNextSteps(report));
+}
+
+/**
+ * Codes `create addon` reports as usage errors: the name cannot be scaffolded,
+ * so the invocation is wrong rather than the project.
+ *
+ * `createAddon` owns the checks (the reserved list and the addons already in the
+ * project), so the CLI maps its verdict instead of duplicating it.
+ */
+const CREATE_USAGE_CODES: ReadonlySet<string> = new Set([
+  'create.reserved-name',
+  'create.duplicate-name',
+]);
+
+/**
+ * `create addon` — scaffold a local addon inside the project.
+ *
+ * The name is screened here as well as in {@link createAddon}, so a typo is a
+ * usage error (exit 2) with the usage block rather than a project failure. The
+ * realm list is only syntax-validated: `createAddon` owns the scaffold.
+ */
+async function runCreate(args: string[], flags: Flags): Promise<void> {
+  const [kind, name, dir, ...surplus] = args;
+  if (kind === undefined) {
+    usageError('`create` needs a kind, e.g. `create addon hud`');
+    return;
+  }
+  if (kind !== 'addon') {
+    usageError(`\`create\` cannot create \`${kind}\`; only \`addon\` is supported`);
+    return;
+  }
+  if (name === undefined) {
+    usageError('`create addon` needs a name');
+    return;
+  }
+  if (surplus.length > 0) {
+    usageError('`create addon` takes a name and at most one directory');
+    return;
+  }
+  if (!RESOURCE_NAME_PATTERN.test(name)) {
+    usageError(
+      `\`${name}\` is not an addon name: use lowercase letters, digits, \`_\` and \`-\`, ` +
+        'starting with a letter or digit',
+    );
+    return;
+  }
+
+  const realms = flags.realms === undefined ? undefined : parseRealms(flags.realms);
+  if (flags.realms !== undefined && realms === undefined) return;
+
+  let addonDir: string;
+  try {
+    addonDir = await createAddon({
+      name,
+      dir: resolve(dir ?? process.cwd()),
+      realms,
+      shared: flags.shared === true,
+      install: flags['no-install'] !== true,
+      types: typesMode(flags),
+      pm: packageManager(flags),
+    });
+  } catch (error) {
+    // A reserved or already-used name is a bad invocation: exit 2 with the
+    // usage block, and nothing was written.
+    if (error instanceof BuilderError && CREATE_USAGE_CODES.has(error.code)) {
+      usageError(error.message);
+      return;
+    }
+    throw error;
+  }
+  process.stdout.write(`created addon ${name} in ${addonDir}\n`);
+}
+
+/** `add` — install one addon and print what was added. */
+async function runAdd(args: string[], flags: Flags): Promise<void> {
+  const [spec, dir, ...surplus] = args;
+  if (spec === undefined) {
+    usageError('`add` needs an addon spec');
+    return;
+  }
+  if (surplus.length > 0) {
+    usageError('`add` takes a spec and at most one directory');
+    return;
+  }
+
+  const addon = await addAddon(resolve(dir ?? process.cwd()), spec, {
+    first: flags.first === true,
+    before: flags.before,
+    after: flags.after,
+    asset: flags.asset,
+    copy: flags.copy === true,
+    pm: packageManager(flags),
+  });
+  process.stdout.write(`added ${addon.name}@${addon.version} (${addon.source})\n`);
+}
+
+/** `remove` — drop one addon and print its name and source. */
+async function runRemove(args: string[], flags: Flags): Promise<void> {
+  const [name, dir, ...surplus] = args;
+  if (name === undefined) {
+    usageError('`remove` needs a resource or package name');
+    return;
+  }
+  if (surplus.length > 0) {
+    usageError('`remove` takes a name and at most one directory');
+    return;
+  }
+
+  const removed = await removeAddon(resolve(dir ?? process.cwd()), name, {
+    pm: packageManager(flags),
+  });
+  process.stdout.write(`removed ${removed.name} (${removed.source})\n`);
+}
+
+/** `list` — one row per installed addon: name, version, source, order. */
+async function runList(args: string[]): Promise<void> {
+  const [dir, ...surplus] = args;
+  if (surplus.length > 0) {
+    usageError('`list` takes at most one directory');
+    return;
+  }
+
+  const rows = await listAddons(resolve(dir ?? process.cwd()));
+  if (rows.length === 0) {
+    process.stdout.write('no addons installed\n');
+    return;
+  }
+  for (const row of rows) {
+    const order = row.order === undefined ? '-' : String(row.order);
+    process.stdout.write(`${row.name}  ${row.version}  ${row.source}  ${order}\n`);
+  }
+}
+
+/** `install` — dependencies plus missing release addons. */
+async function runInstall(args: string[], flags: Flags): Promise<void> {
+  const [dir, ...surplus] = args;
+  if (surplus.length > 0) {
+    usageError('`install` takes at most one directory');
+    return;
+  }
+
+  const report = await installProject(resolve(dir ?? process.cwd()), {
+    pm: packageManager(flags),
+  });
+  const dependencies = report.ranPackageManager
+    ? `installed dependencies with ${report.packageManager}`
+    : 'no package.json, skipped the package manager';
+  const restored =
+    report.restored.length === 0
+      ? 'no release addons to restore'
+      : `restored ${plural(report.restored.length, 'release addon')}: ${report.restored.join(', ')}`;
+  process.stdout.write(`${dependencies}; ${restored}\n`);
+}
+
+/** `update` — one line per lock entry. */
+async function runUpdate(args: string[], flags: Flags): Promise<void> {
+  const [first, second, ...surplus] = args;
+  if (surplus.length > 0) {
+    usageError('`update` takes at most a name and a directory');
+    return;
+  }
+
+  // One positional is the addon name, two are the name and the project dir.
+  const name = first;
+  const target = resolve(second ?? process.cwd());
+  const results = await updateAddon(target, name, flags.to);
+  if (results.length === 0) {
+    process.stdout.write('nothing to update\n');
+    return;
+  }
+
+  for (const result of results) {
+    if (result.changed) {
+      process.stdout.write(`updated ${result.name} ${result.from} -> ${result.to}\n`);
+    } else if (result.pinned) {
+      process.stdout.write(`${result.name} is pinned at ${result.to}\n`);
+    } else {
+      process.stdout.write(`${result.name} is up to date at ${result.to}\n`);
+    }
+  }
+}
+
+/**
+ * `download` — fetch the server binaries for the configured platforms.
+ *
+ * The tag is the explicit `--version`, `--latest`, else `server.version`, and
+ * the platforms are `--platform` (one run only) or `server.platforms`. Each
+ * installed platform is reported with the tag its marker records.
+ */
+async function runDownload(args: string[], flags: Flags): Promise<void> {
+  const [dir, ...surplus] = args;
+  if (surplus.length > 0) {
+    usageError('`download` takes at most one directory');
+    return;
+  }
+  if (flags.latest === true && flags.version !== undefined) {
+    usageError('`download` takes `--latest` or `--version=<tag>`, not both');
+    return;
+  }
+  if (flags.platform !== undefined && !isServerPlatform(flags.platform)) {
+    usageError(`\`--platform=${flags.platform}\` is not one of win, linux`);
+    return;
+  }
+
+  const config = await loadConfig(resolve(dir ?? process.cwd()));
+  const platforms: ServerPlatform[] =
+    flags.platform !== undefined ? [flags.platform] : config.server.platforms;
+  const version = flags.latest === true ? 'latest' : (flags.version ?? config.server.version);
+
+  await downloadServer({ workDir: config.workDir, version, platforms });
+
+  for (const platform of platforms) {
+    const tag = (await readInstalledVersion(config.workDir, platform)) ?? 'unknown';
+    process.stdout.write(
+      `downloaded cybermp-server ${tag} for ${platform} into ${serverDir(config.workDir, platform)}\n`,
+    );
+  }
+}
+
+/**
+ * `run` — start the downloaded server against the project.
+ *
+ * The platform follows the redscripts rule — `redscripts.platform`, then
+ * `server.platforms[0]`, then the host — so the server runs the build the
+ * scripts were compiled for. The child's exit code becomes ours.
+ */
+async function runServe(args: string[], flags: Flags): Promise<void> {
+  const [dir, ...surplus] = args;
+  if (surplus.length > 0) {
+    usageError('`run` takes at most one directory');
+    return;
+  }
+
+  const config = await loadConfig(resolve(dir ?? process.cwd()));
+  const platform = config.redscripts.platform ?? config.server.platforms[0] ?? hostPlatform();
+
+  await runServer({
+    root: config.root,
+    workDir: config.workDir,
+    resourcesDir: config.resourcesDir,
+    prod: flags.prod === true,
+    platform,
+  });
+}
+
+function isServerPlatform(value: string): value is ServerPlatform {
+  return value === 'win' || value === 'linux';
+}
+
+function isPackageManager(value: string): value is PackageManager {
+  return (PACKAGE_MANAGERS as readonly string[]).includes(value);
+}
+
+function isTypesMode(value: string): value is TypesMode {
+  return (TYPES_MODES as readonly string[]).includes(value);
+}
+
+/** `--types` as a mode; the value is already validated in `main`. */
+function typesMode(flags: Flags): TypesMode | undefined {
+  return flags.types !== undefined && isTypesMode(flags.types) ? flags.types : undefined;
+}
+
+function packageManager(flags: Flags): PackageManager | undefined {
+  return flags.pm !== undefined && isPackageManager(flags.pm) ? flags.pm : undefined;
+}
+
+/**
+ * `--realms=a,b` as the realm list `create` scaffolds.
+ *
+ * The option is comma-separated and order-insensitive: an unknown or empty
+ * entry is a usage error naming the accepted values (the return value is
+ * `undefined`), rather than a scaffold with a silently missing realm.
+ * Duplicates collapse in `createAddon`.
+ */
+function parseRealms(value: string): AddonRealm[] | undefined {
+  const named = value.split(',').map((realm) => realm.trim());
+  const unknown = named.find(
+    (realm) => realm === '' || !(ADDON_REALMS as readonly string[]).includes(realm),
+  );
+  if (unknown !== undefined) {
+    usageError(
+      `\`--realms=${value}\` is not a realm list; use a comma-separated subset of ` +
+        ADDON_REALMS.join(', '),
+    );
+    return undefined;
+  }
+  return named as AddonRealm[];
+}
+
+/** `build` — run the pipeline and print the resources it produced. */
+async function runBuild(args: string[], flags: Flags): Promise<void> {
+  const [dir, ...surplus] = args;
+  if (surplus.length > 0) {
+    usageError('`build` takes at most one directory');
+    return;
+  }
+
+  // Watch mode is not implemented: refuse the flag instead of building once and
+  // exiting, which reads as success while nothing keeps rebuilding.
+  if (flags.watch === true) {
+    usageError('`--watch` is not available yet; run `cybermp build` again after a change');
+    return;
+  }
+
+  const report = await buildProject(resolve(dir ?? process.cwd()), {
+    filter: flags.filter,
+    noBrowser: flags['no-browser'] === true,
+    noRedscripts: flags['no-redscripts'] === true,
+  });
+  const names = report.addons.map((addon) => addon.name);
+  process.stdout.write(`built ${plural(names.length, 'resource')}: ${names.join(', ')}\n`);
+}
+
+/** `check` — validate the project and report every issue. */
+async function runCheck(args: string[], flags: Flags): Promise<void> {
+  const [dir, ...surplus] = args;
+  if (surplus.length > 0) {
+    usageError('`check` takes at most one directory');
+    return;
+  }
+
+  const target = resolve(dir ?? process.cwd());
+  const result = await checkProject(target, {
+    noRedscripts: flags['no-redscripts'] === true,
+  });
+
+  for (const issue of result.issues) {
+    process.stderr.write(`${formatIssue(issue)}\n`);
+  }
+  process.stdout.write(`${summary(target, result)}\n`);
+  process.exitCode = result.ok ? EXIT_OK : EXIT_INVALID;
+}
+
+/** The one-line wire format of an issue; `.` stands for the project root. */
+function formatIssue(issue: Issue): string {
+  return `${issue.level} ${issue.code} ${issue.path ?? '.'}: ${issue.message}`;
+}
+
+/** The one-line stdout summary: where we looked, how much was found. */
+function summary(target: string, result: CheckResult): string {
+  const errors = result.issues.filter((issue) => issue.level === 'error').length;
+  const warnings = result.issues.length - errors;
+  return `checked ${target}: ${plural(errors, 'error')}, ${plural(warnings, 'warning')}`;
+}
+
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? '' : 's'}`;
+}
+
+/**
+ * `parseArgs` in strict mode: an unknown option or a missing value is a usage
+ * error, not a crash. `undefined` means the error was already reported.
+ */
+function readOptions(argv: string[]): { flags: Flags; positionals: string[] } | undefined {
+  try {
+    const { values, positionals } = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      strict: true,
+      options: {
+        help: { type: 'boolean', short: 'h' },
+        template: { type: 'string' },
+        types: { type: 'string' },
+        'no-install': { type: 'boolean' },
+        'no-lint': { type: 'boolean' },
+        realms: { type: 'string' },
+        shared: { type: 'boolean' },
+        force: { type: 'boolean' },
+        filter: { type: 'string' },
+        'no-browser': { type: 'boolean' },
+        'no-redscripts': { type: 'boolean' },
+        watch: { type: 'boolean' },
+        first: { type: 'boolean' },
+        before: { type: 'string' },
+        after: { type: 'string' },
+        asset: { type: 'string' },
+        copy: { type: 'boolean' },
+        pm: { type: 'string' },
+        to: { type: 'string' },
+        platform: { type: 'string' },
+        version: { type: 'string' },
+        latest: { type: 'boolean' },
+        prod: { type: 'boolean' },
+      },
+    });
+    return { flags: values as Flags, positionals };
+  } catch (error) {
+    usageError(error instanceof Error ? error.message : String(error));
+    return undefined;
+  }
+}
+
+/** Report a bad invocation on stderr, with the usage block, and set exit 2. */
+function usageError(message: string): void {
+  process.stderr.write(`cybermp: ${message}\n\n${USAGE}`);
+  process.exitCode = EXIT_USAGE;
+}
+
+try {
+  await main();
+} catch (error) {
+  // A bug or an unreadable environment, not a verdict on the project: say so
+  // and fail, never exit 0 on an internal error.
+  const detail = error instanceof Error ? error.message : String(error);
+  process.stderr.write(`cybermp: ${detail}\n`);
+  process.exitCode = EXIT_INVALID;
+}
