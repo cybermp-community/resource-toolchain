@@ -89,6 +89,8 @@ Options:
   --wait=<seconds>     how long to wait for the registry to serve a version (default: 120)
   --resume             finish an interrupted release: skip the packages the
                        registry already serves, then tag
+  --no-publish         bump, commit and tag without publishing to the registry:
+                       a release prepared ahead of the first npm publish
   --dry-run            check everything, print the plan, write and publish nothing
   --push               push the release commit and tag to origin
   -h, --help           show this help
@@ -215,10 +217,12 @@ function parseArguments(argv) {
     resume: false,
     dryRun: false,
     push: false,
+    publish: true,
   };
   for (const argument of argv) {
     if (argument === '--dry-run') options.dryRun = true;
     else if (argument === '--resume') options.resume = true;
+    else if (argument === '--no-publish') options.publish = false;
     else if (argument === '--push') options.push = true;
     else if (argument === '-h' || argument === '--help') options.help = true;
     else if (argument.startsWith('--tag=')) options.tag = argument.slice('--tag='.length);
@@ -344,14 +348,22 @@ function preflight(options) {
 
   const tag = `v${options.version}`;
   if (capture('git', ['rev-parse', '--verify', '--quiet', `refs/tags/${tag}`]) !== undefined) {
-    throw new ReleaseError(`tag \`${tag}\` already exists`);
+    // A release prepared with `--no-publish` is already tagged; its publish run
+    // must be able to finish rather than stop at its own tag.
+    if (!(options.resume && tagAtHead(tag))) {
+      throw new ReleaseError(`tag \`${tag}\` already exists`);
+    }
+    log(`  tag           ${tag} exists at HEAD; the publish run keeps it`);
   }
 
-  const registry =
-    options.registry ??
-    process.env.NPM_CONFIG_REGISTRY ??
-    capture('npm', ['config', 'get', 'registry']);
-  if (registry === undefined || registry === '') {
+  // `--no-publish` prepares a release (bump, commit, tag) without touching a
+  // registry: no registry to resolve, no auth, no published-version checks.
+  const registry = options.publish
+    ? (options.registry ??
+      process.env.NPM_CONFIG_REGISTRY ??
+      capture('npm', ['config', 'get', 'registry']))
+    : '(none: --no-publish)';
+  if (options.publish && (registry === undefined || registry === '')) {
     throw new ReleaseError('cannot tell which registry to publish to; pass `--registry=<url>`');
   }
   // Everything after this point publishes with the registry the preflight
@@ -359,13 +371,19 @@ function preflight(options) {
   options.registry = registry;
   log(`  registry      ${registry}`);
 
-  const addonPublished = isPublished(ADDON.name, options.version, registry);
-  const builderPublished = isPublished(BUILDER.name, options.version, registry);
-  log(
-    `  published     ${ADDON.name}: ${addonPublished ? 'yes' : 'no'}, ` +
-      `${BUILDER.name}: ${builderPublished ? 'yes' : 'no'}`,
-  );
-  if (!options.resume) {
+  const addonPublished = options.publish ? isPublished(ADDON.name, options.version, registry) : false;
+  const builderPublished = options.publish
+    ? isPublished(BUILDER.name, options.version, registry)
+    : false;
+  if (options.publish) {
+    log(
+      `  published     ${ADDON.name}: ${addonPublished ? 'yes' : 'no'}, ` +
+        `${BUILDER.name}: ${builderPublished ? 'yes' : 'no'}`,
+    );
+  } else {
+    log('  publishing    skipped (`--no-publish`)');
+  }
+  if (options.publish && !options.resume) {
     if (addonPublished) {
       throw new ReleaseError(
         `${ADDON.name}@${options.version} is already published; if this is the retry of an ` +
@@ -377,7 +395,9 @@ function preflight(options) {
     }
   }
 
-  if (!options.dryRun) {
+  if (!options.publish) {
+    log('  auth          (not needed: nothing is published)');
+  } else if (!options.dryRun) {
     if (capture('npm', ['whoami', '--registry', registry]) === undefined) {
       throw new ReleaseError(
         `not authenticated against ${registry}: run \`npm login\`, or export ` +
@@ -488,8 +508,22 @@ function record(tag, manifests) {
   } else {
     log('\n  the bump is already committed; tagging it');
   }
+  if (tagAtHead(tag)) {
+    // A release prepared without publishing (`--no-publish`) is tagged already;
+    // the later publish run must not fail on its own tag.
+    log(`  ${tag} already points at HEAD; keeping it`);
+    return;
+  }
   step(`Tagging ${tag}`);
   run('git', ['tag', '-a', tag, '-m', tag]);
+}
+
+/** True when `tag` exists and points at the current commit. */
+function tagAtHead(tag) {
+  const tagged = capture('git', ['rev-parse', '--verify', '--quiet', `refs/tags/${tag}^{commit}`]);
+  if (tagged === undefined) return false;
+  const head = capture('git', ['rev-parse', 'HEAD']);
+  return tagged === head;
 }
 
 function push(branch, tag) {
@@ -559,28 +593,36 @@ async function main() {
       log(`  ${ADDON.name} and ${BUILDER.name} are at ${options.version}`);
     }
 
-    if (!state.addonPublished) {
-      publish(ADDON, options);
-      published.push(`${ADDON.name}@${options.version}`);
-      await waitForVersion(ADDON.name, options.version, options.registry, options.waitSeconds);
+    if (!options.publish) {
+      log('\n  skipping both publishes (`--no-publish`); the tag still records the version');
     } else {
-      log(`\n  ${ADDON.name}@${options.version} is already published; skipping`);
-    }
+      if (!state.addonPublished) {
+        publish(ADDON, options);
+        published.push(`${ADDON.name}@${options.version}`);
+        await waitForVersion(ADDON.name, options.version, options.registry, options.waitSeconds);
+      } else {
+        log(`\n  ${ADDON.name}@${options.version} is already published; skipping`);
+      }
 
-    if (!state.builderPublished) {
-      publish(BUILDER, options);
-      published.push(`${BUILDER.name}@${options.version}`);
-      await waitForVersion(BUILDER.name, options.version, options.registry, options.waitSeconds);
-    } else {
-      log(`  ${BUILDER.name}@${options.version} is already published; skipping`);
+      if (!state.builderPublished) {
+        publish(BUILDER, options);
+        published.push(`${BUILDER.name}@${options.version}`);
+        await waitForVersion(BUILDER.name, options.version, options.registry, options.waitSeconds);
+      } else {
+        log(`  ${BUILDER.name}@${options.version} is already published; skipping`);
+      }
+      assertPublishedDependency(options.version, options.registry);
     }
-    assertPublishedDependency(options.version, options.registry);
 
     record(state.tag, state);
     committed = true;
     if (options.push) push(currentBranch(), state.tag);
 
     step(`Released ${state.tag}`);
+    if (!options.publish) {
+      log('  nothing was published to a registry; run the release again with the same');
+      log('  version once a token is available (the tag is kept when it points at HEAD)');
+    }
     log(`  ${ADDON.name}@${options.version}`);
     log(`  ${BUILDER.name}@${options.version}`);
     if (!options.push) {
