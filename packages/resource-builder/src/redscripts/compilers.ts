@@ -46,4 +46,13 @@ export const UPSTREAM_RELEASE_BASE = 'https://github.com/jac3km4/redscript/relea
 
 /** Toolchain releases, which carry the from-source Linux build. */
 export const TOOLCHAIN_RELEASE_BASE =
-  'https://github.com/Cyber-MP/cybermp-toolchain/releases/download';
+  'https://github.com/cybermp-community/resource-toolchain/releases/download';
+
+/**
+ * Tag prefix for a compiler release in this repository.
+ *
+ * The package releases tag `v<version>` with their own numbering, so the
+ * compiler artifacts live behind `redscript-v<upstream version>` and a package
+ * release can never shadow them.
+ */
+export const TOOLCHAIN_TAG_PREFIX = 'redscript-v';

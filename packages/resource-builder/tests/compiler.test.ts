@@ -37,8 +37,12 @@ const FIXTURE = Buffer.concat([
 const FIXTURE_SHA = sha256(FIXTURE);
 const TAMPERED = Buffer.from('#!/bin/sh\n# not the compiler\n');
 
-/** Path of the fixture asset under the version tag, as the module requests it. */
-const ASSET = 'v0.5.31/redscript-cli-linux-x64';
+/**
+ * Path of the fixture asset under the version tag, as the module requests it:
+ * the upstream release for Windows, this repository's `redscript-v<version>`
+ * release for Linux.
+ */
+const ASSET = 'redscript-v0.5.31/redscript-cli-linux-x64';
 
 /** Cache path the module must use for `workDir`. */
 function cachePath(workDir: string): string {

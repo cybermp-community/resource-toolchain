@@ -1,0 +1,93 @@
+name: redscript-cli
+
+# Upstream publishes a Windows binary and no Linux x86_64 build, so the toolchain
+# builds one from the upstream tag and publishes it here. The builder downloads
+# it from `${TOOLCHAIN_RELEASE_BASE}/redscript-v<version>/redscript-cli-linux-x64`
+# and refuses bytes whose sha256 differs from the pin, so the digest this job
+# prints to the summary is the value that goes into `compilers.ts`.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Upstream redscript version to build (upstream tag `v<version>`)
+        required: true
+        default: 0.5.31
+        type: string
+  push:
+    tags:
+      - 'redscript-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Resolve the version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A tag push carries `redscript-v<version>`, a manual run the bare one.
+          raw="${{ inputs.version }}"
+          if [ -z "${raw}" ]; then raw="${{ github.ref_name }}"; fi
+          version="${raw#redscript-v}"
+          version="${version#v}"
+          echo "value=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=redscript-v${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build redscript-cli from source
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "v${{ steps.version.outputs.value }}" \
+            https://github.com/jac3km4/redscript redscript
+          echo "commit=$(git -C redscript rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          cargo build --release --manifest-path redscript/Cargo.toml -p redscript-cli
+
+      - name: Stage the artifact
+        id: stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          install -m 755 redscript/target/release/redscript-cli redscript-cli-linux-x64
+          digest=$(sha256sum redscript-cli-linux-x64 | cut -d' ' -f1)
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          echo "${digest}  redscript-cli-linux-x64" > redscript-cli-linux-x64.sha256
+          {
+            echo "### redscript-cli ${{ steps.version.outputs.value }} (linux x64)"
+            echo
+            echo '```text'
+            cat redscript-cli-linux-x64.sha256
+            echo '```'
+            echo
+            echo "Pin it in \`compilers.ts\`: \`${digest}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish the release asset
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.value }}
+          COMMIT: ${{ steps.build.outputs.commit }}
+          DIGEST: ${{ steps.stage.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          notes="Linux x86_64 build of redscript-cli v${VERSION} from upstream commit ${COMMIT}. sha256 ${DIGEST}. The builder verifies this digest against packages/resource-builder/src/redscripts/compilers.ts."
+          if gh release view "${TAG}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" redscript-cli-linux-x64 --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "${TAG}" redscript-cli-linux-x64 \
+              --repo "${{ github.repository }}" \
+              --title "redscript-cli v${VERSION} (linux x64)" \
+              --notes "${notes}"
+          fi
