@@ -45,6 +45,7 @@ import {
   type CompilerPlatform,
   COMPILERS,
   TOOLCHAIN_RELEASE_BASE,
+  TOOLCHAIN_TAG_PREFIX,
   UPSTREAM_RELEASE_BASE,
 } from './compilers.js';
 
@@ -147,7 +148,11 @@ function requireArtifact(version: string, platform: CompilerPlatform): CompilerA
   return artifact;
 }
 
-/** `<base>/v<version>/<file>`; `downloadBase` only replaces the base. */
+/**
+ * `<base>/<tag>/<file>`: the upstream release for Windows, this repository's
+ * `redscript-v<version>` release for Linux. `downloadBase` only replaces the
+ * base, so a test can serve the same layout from a local directory.
+ */
 function assetUrl(
   opts: CompilerOptions,
   platform: CompilerPlatform,
@@ -155,7 +160,8 @@ function assetUrl(
 ): string {
   const base =
     opts.downloadBase ?? (platform === 'win' ? UPSTREAM_RELEASE_BASE : TOOLCHAIN_RELEASE_BASE);
-  return `${base.replace(/\/+$/, '')}/v${opts.version}/${artifact.file}`;
+  const tag = platform === 'win' ? `v${opts.version}` : `${TOOLCHAIN_TAG_PREFIX}${opts.version}`;
+  return `${base.replace(/\/+$/, '')}/${tag}/${artifact.file}`;
 }
 
 /**
