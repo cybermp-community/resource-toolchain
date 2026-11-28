@@ -1,0 +1,11 @@
+{
+  "name": "@cybermp-fixtures/addon-unpacked",
+  "version": "0.0.0",
+  "private": true,
+  "files": [
+    "resource.toml"
+  ],
+  "cybermp": {
+    "resource": "addon-unpacked"
+  }
+}

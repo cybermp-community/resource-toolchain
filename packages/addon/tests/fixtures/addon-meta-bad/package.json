@@ -1,0 +1,8 @@
+{
+  "name": "@cybermp-fixtures/addon-meta-bad",
+  "version": "0.0.0",
+  "private": true,
+  "cybermp": {
+    "resource": "addon-meta-bad"
+  }
+}

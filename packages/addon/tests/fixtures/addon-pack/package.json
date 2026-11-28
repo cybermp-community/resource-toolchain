@@ -1,0 +1,12 @@
+{
+  "name": "@cybermp-fixtures/addon-pack",
+  "version": "0.0.0",
+  "private": true,
+  "files": [
+    "resource.toml",
+    "client.js"
+  ],
+  "cybermp": {
+    "resource": "addon-pack"
+  }
+}

@@ -1,0 +1,2 @@
+# A source addon with a declared client script but no client build entry.
+client_script = ["./client.js"]

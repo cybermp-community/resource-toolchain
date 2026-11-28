@@ -1,0 +1,2 @@
+# Manifest of the `addon-symlink` fixture: `./escape.js` links outside the package.
+file = ["./escape.js"]

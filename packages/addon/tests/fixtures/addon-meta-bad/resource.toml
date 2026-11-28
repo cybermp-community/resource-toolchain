@@ -1,0 +1,5 @@
+# Manifest of the `addon-meta-bad` fixture: `author` and `version` are metadata,
+# but the contract still declares them strings.
+client_script = "./client.js"
+author = 1
+version = 2024

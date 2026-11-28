@@ -1,0 +1,4 @@
+# A source addon: the scripts below are build outputs, not shipped files.
+client_script = ["./client.js"]
+server_script = ["./server.js"]
+use_game_natives = true
