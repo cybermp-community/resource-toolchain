@@ -16,14 +16,15 @@ import { AddonError } from './errors.js';
 const run = promisify(execFile);
 
 /**
- * The npm executable.
+ * The npm executable and how to spawn it.
  *
- * On Windows `npm` is a `.cmd` shim, and `execFile` cannot spawn it without a
- * shell, so the extension is required there. The `ENOENT` that a missing npm
- * produces carries the resolved name in `syscall`, which
- * {@link isMissingExecutable} matches by prefix.
+ * On Windows `npm` is a `.cmd` shim: `execFile` cannot spawn it directly
+ * (`spawn EINVAL` since Node refuses `.cmd` without a shell), so the extension
+ * and a shell are both required. The argument list is static, so the shell only
+ * assembles the command line and cannot be steered by user input.
  */
-const NPM = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+const IS_WINDOWS = process.platform === 'win32';
+const NPM = IS_WINDOWS ? 'npm.cmd' : 'npm';
 
 /** Upper bound on one `npm pack` run; a hung npm must not hang the validator. */
 const TIMEOUT_MS = 60_000;
@@ -52,6 +53,7 @@ export async function listPackedFiles(dir: string): Promise<string[]> {
       cwd: dir,
       maxBuffer: 16 * 1024 * 1024,
       timeout: TIMEOUT_MS,
+      shell: IS_WINDOWS,
     }));
   } catch (error) {
     if (isMissingExecutable(error)) {
@@ -138,14 +140,24 @@ function firstValue(record: Record<string, unknown>): unknown {
   return undefined;
 }
 
-/** True when the spawn failed because the executable is not on `PATH`. */
+/**
+ * True when the spawn failed because npm is not installed.
+ *
+ * Without a shell the failure is the spawn's own `ENOENT`. Through the Windows
+ * shell (`shell: true`) npm is resolved by `cmd.exe`, so a missing npm surfaces
+ * as a non-zero exit carrying the shell's "not recognized" message instead.
+ */
 function isMissingExecutable(error: unknown): boolean {
-  return (
-    isRecord(error) &&
+  if (!isRecord(error)) return false;
+  if (
     error.code === 'ENOENT' &&
     typeof error.syscall === 'string' &&
     error.syscall.startsWith('spawn npm')
-  );
+  ) {
+    return true;
+  }
+  const output = `${String(error.stderr ?? '')} ${String(error.stdout ?? '')}`.toLowerCase();
+  return output.includes('npm is not recognized') || output.includes('npm: not found');
 }
 
 /** True when `execFile` killed the child because it ran past its timeout. */
