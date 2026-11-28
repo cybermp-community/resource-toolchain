@@ -1,0 +1,76 @@
+name: release
+
+# Publishing is a manual, deliberate act: run this workflow from the commit to
+# release, with the version both packages move to. `scripts/release.mjs` does
+# the work — bump, publish `@cybermp-community/addon`, wait for the registry,
+# publish `@cybermp-community/resource-builder`, commit and tag `v<version>` —
+# and this workflow only supplies the toolchain, the npm token and the push.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to publish (no leading v), e.g. 0.1.0
+        required: true
+        type: string
+      tag:
+        description: npm dist-tag to publish under
+        required: false
+        default: latest
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: publish ${{ inputs.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # The script commits the version bump and tags it; `--push` needs the
+          # full history so the tag lands on the release commit.
+          fetch-depth: 0
+
+      # No `version`: the action reads `packageManager` (see ci.yml).
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      # The publish token is scoped to this step, the only one that needs it: no
+      # earlier step, and no dependency lifecycle script run by
+      # `pnpm install --frozen-lockfile`, can read it from the environment. The
+      # registry auth is written here rather than left to `actions/setup-node`,
+      # which would take `NODE_AUTH_TOKEN` from the job env and export it — a
+      # dummy when unset, but a job-level secret when set — to every step.
+      #
+      # `npm whoami` (the preflight) and `pnpm publish` (the release) both read
+      # `.npmrc` and both expand `${NODE_AUTH_TOKEN}` from their environment as
+      # the config is read, so this one line covers the whole script. It goes
+      # into the user config, not the repository: an `.npmrc` in the checkout
+      # would make the tree dirty and the script's clean-tree preflight fails.
+      - name: Release
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          echo "//registry.npmjs.org/:_authToken=\${NODE_AUTH_TOKEN}" >> "$HOME/.npmrc"
+          node scripts/release.mjs "${{ inputs.version }}" --tag="${{ inputs.tag }}" --push

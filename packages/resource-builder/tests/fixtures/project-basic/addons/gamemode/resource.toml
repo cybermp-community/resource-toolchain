@@ -1,0 +1,6 @@
+client_script = ["./client.js"]
+server_script = ["./server.js"]
+use_game_natives = true
+hotreload = true
+author = "CyberMP fixtures"
+version = "1.0.0"

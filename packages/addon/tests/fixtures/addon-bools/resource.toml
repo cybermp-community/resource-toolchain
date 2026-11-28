@@ -1,0 +1,5 @@
+# Manifest of the `addon-bools` fixture: both boolean fields have the wrong
+# TOML type, which `parseManifest` passes through and the validator must catch.
+client_script = ["./client.js"]
+use_game_natives = "yes"
+hotreload = 1

@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+pnpm-debug.log*
+*.log
+
+# CyberMP server binaries, caches and build state
+/.cybermp/
+/mp/
+/cache/
+/crashdumps/
+/logs/
+*.zip
+
+# Build outputs
+/resources/
+dist/
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# IDEs
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+
+# OS files
+.DS_Store
+Thumbs.db

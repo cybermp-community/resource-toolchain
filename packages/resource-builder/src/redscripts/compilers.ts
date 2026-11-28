@@ -1,0 +1,49 @@
+/**
+ * Pinned compiler artifacts — internal to the package.
+ *
+ * The digest pin is the security boundary for the downloaded binary, so this
+ * module is deliberately not re-exported from the package entry point:
+ * `resolveCompiler` is the only public way to reach it. Keeping the table in
+ * its own module also leaves exactly one seam for the tests, which point the
+ * entry at a binary they generate in-flight instead of committing one.
+ */
+
+/** Platforms with a pinned compiler binary. Other values are an error. */
+export type CompilerPlatform = 'win' | 'linux';
+
+/** One published compiler binary: its release asset name and pinned digest. */
+export interface CompilerArtifact {
+  /** Asset name under the `v<version>` release tag. */
+  file: string;
+  /** sha256 of the published bytes, lowercase hex. */
+  sha256: string;
+}
+
+/**
+ * Pinned compiler artifacts by version and platform.
+ *
+ * `0.5.31` Linux is a from-source build
+ * (`cargo build --release -p redscript-cli` at tag `v0.5.31`, commit
+ * `e419382`), published as a toolchain release asset; `0.5.31` Windows is the
+ * upstream `redscript-cli.exe`. Both digests are the sha256 of the artifact
+ * bytes as published.
+ */
+export const COMPILERS: Record<string, Partial<Record<CompilerPlatform, CompilerArtifact>>> = {
+  '0.5.31': {
+    win: {
+      file: 'redscript-cli.exe',
+      sha256: 'cdcbed2e0c943322bbcbbac4a9c62ef29adc5620e4b0934f0d2a31a8282b5b62',
+    },
+    linux: {
+      file: 'redscript-cli-linux-x64',
+      sha256: '729ab0f2fe66b9366f4e9e33341b9ec44ea19b5ae3ecbb89dc4eb0f09394a141',
+    },
+  },
+};
+
+/** Upstream releases, which ship the Windows binary. */
+export const UPSTREAM_RELEASE_BASE = 'https://github.com/jac3km4/redscript/releases/download';
+
+/** Toolchain releases, which carry the from-source Linux build. */
+export const TOOLCHAIN_RELEASE_BASE =
+  'https://github.com/Cyber-MP/cybermp-toolchain/releases/download';

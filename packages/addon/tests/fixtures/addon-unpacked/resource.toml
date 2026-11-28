@@ -1,0 +1,4 @@
+# Manifest of the `addon-unpacked` fixture: both `client.js` and the asset are
+# on disk but excluded from `files`, so they never reach the tarball.
+client_script = ["./client.js"]
+file = ["./assets/**/*"]

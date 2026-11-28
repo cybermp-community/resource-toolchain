@@ -1,0 +1,6 @@
+tcp_host = "0.0.0.0:7777"
+
+resources = []
+
+[core]
+nametags = true

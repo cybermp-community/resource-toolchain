@@ -1,0 +1,8 @@
+{
+  "name": "cybermp-fixture-project-pnpm",
+  "version": "0.0.0",
+  "private": true,
+  "dependencies": {
+    "@cybermp-fixtures/host": "1.0.0"
+  }
+}

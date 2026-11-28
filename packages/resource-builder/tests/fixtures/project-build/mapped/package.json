@@ -1,0 +1,13 @@
+{
+  "name": "@cybermp-fixtures/mapped",
+  "version": "1.0.0",
+  "private": true,
+  "cybermp": {
+    "resource": "mapped",
+    "build": {
+      "client": {
+        "sourcemap": true
+      }
+    }
+  }
+}

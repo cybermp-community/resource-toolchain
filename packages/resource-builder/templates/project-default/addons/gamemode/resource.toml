@@ -1,0 +1,12 @@
+#:schema https://schemas.cyber.mp/resource/schema.json
+
+client_script = ["./client.js"]
+server_script = ["./server.js"]
+
+cef_url = "./browser/index.html"
+
+use_game_natives = true
+hotreload = true
+
+author = "__PROJECT_NAME__"
+version = "0.1.0"

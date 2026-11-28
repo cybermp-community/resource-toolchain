@@ -1,0 +1,9 @@
+# Manifest of the `addon-ok` fixture: every key points at a real file.
+client_script = ["./client.js"]
+server_script = ["./server.js"]
+cef_url = "./browser/index.html"
+file = ["./browser/**/*"]
+use_game_natives = true
+hotreload = false
+author = "CyberMP fixtures"
+version = "0.0.0"

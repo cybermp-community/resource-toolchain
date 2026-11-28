@@ -1,0 +1,8 @@
+{
+  "name": "@cybermp-fixtures/addon-empty",
+  "version": "0.0.0",
+  "private": true,
+  "cybermp": {
+    "resource": "addon-empty"
+  }
+}

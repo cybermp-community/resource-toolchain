@@ -1,0 +1,7 @@
+{
+  "extends": "@cybermp-community/resource-builder/tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": ["src/**/*.ts"]
+}

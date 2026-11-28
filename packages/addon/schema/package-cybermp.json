@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.cyber.mp/addon-package-cybermp",
+  "title": "CyberMP addon package marker",
+  "description": "The `cybermp` field of an addon's package.json: the resource the addon materializes as, the resources it requires, and the local build settings. Read by `readAddonPackage` in @cybermp-community/addon.",
+  "type": "object",
+  "required": ["resource"],
+  "additionalProperties": false,
+  "properties": {
+    "resource": {
+      "description": "Resource name: the directory created under the resources dir and the name used in server.toml. The toolchain's own names (final_redscripts, hotreload, core, mp, resources) are reserved.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$",
+      "not": {
+        "enum": ["final_redscripts", "hotreload", "core", "mp", "resources"]
+      }
+    },
+    "requires": {
+      "description": "Unique resource names this addon must be loaded after. Ordering only; it cannot express versions, and reserved names cannot be required. Defaults to an empty array.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]*$",
+        "not": {
+          "enum": ["final_redscripts", "hotreload", "core", "mp", "resources"]
+        }
+      },
+      "uniqueItems": true,
+      "default": []
+    },
+    "build": {
+      "description": "Build settings for a local addon. Omit for the defaults (client/src/index.ts and server/src/index.ts entries are skipped when missing); `false` marks the addon as prebuilt, so its files are copied like an installed addon. Ignored for installed addons.",
+      "oneOf": [
+        {
+          "const": false
+        },
+        {
+          "$ref": "#/$defs/build"
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "build": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "client": {
+          "description": "Client bundle. Defaults: entry client/src/index.ts, format iife, platform browser, target esnext.",
+          "$ref": "#/$defs/bundle"
+        },
+        "server": {
+          "description": "Server bundle. Defaults: entry server/src/index.ts, format cjs, platform node, target node22.",
+          "$ref": "#/$defs/bundle"
+        },
+        "browser": {
+          "description": "CEF/browser bundle. Runs the package build command in <addon>/browser and copies the dist directory into the materialized addon.",
+          "$ref": "#/$defs/browser"
+        },
+        "define": {
+          "description": "Compile-time defines passed to esbuild.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "bundle": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entry": {
+          "description": "Entry module, relative to the addon root.",
+          "type": "string",
+          "minLength": 1
+        },
+        "format": {
+          "enum": ["iife", "cjs", "esm"]
+        },
+        "platform": {
+          "enum": ["browser", "node", "neutral"]
+        },
+        "target": {
+          "description": "esbuild target, e.g. esnext or node22.",
+          "type": "string",
+          "minLength": 1
+        },
+        "sourcemap": {
+          "type": "boolean"
+        }
+      }
+    },
+    "browser": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "build": {
+          "description": "Build command, run in <addon>/browser. When absent, a scripts.build in <addon>/browser/package.json is run; without either the directory is copied as static files.",
+          "type": "string",
+          "minLength": 1
+        },
+        "dev": {
+          "description": "Dev command for watch mode.",
+          "type": "string",
+          "minLength": 1
+        },
+        "dist": {
+          "description": "Directory the build emits, relative to <addon>/browser. Defaults to dist.",
+          "type": "string",
+          "minLength": 1,
+          "default": "dist"
+        },
+        "timeout": {
+          "description": "Milliseconds the build command may run before it is killed. Defaults to 600000.",
+          "type": "integer",
+          "minimum": 1,
+          "default": 600000
+        }
+      }
+    }
+  }
+}

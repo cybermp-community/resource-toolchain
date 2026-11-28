@@ -1,0 +1,247 @@
+/**
+ * The `cybermp` CLI is a process contract, so these tests spawn it: what
+ * matters is the exit code, which stream each line lands on, and the shape of
+ * the output — not the internal functions. `dist/cli.js` is the published bin,
+ * so the suite runs against what `npm i -g` would actually execute; build the
+ * package before running it (`pnpm --dir packages/resource-builder build`).
+ */
+import { spawnSync } from 'node:child_process';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+
+const CLI = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+const PROJECT_BASIC = fileURLToPath(new URL('./fixtures/project-basic', import.meta.url));
+
+const created: string[] = [];
+
+afterEach(() => {
+  for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+/** A fresh writable copy of `project-basic`, removed at the end of the test. */
+function copyProject(label: string): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), `cybermp-cli-${label}-`)));
+  // `verbatimSymlinks` keeps the committed `alias-hud -> hud` link relative, so
+  // the copy stays self-contained instead of pointing back at the fixture tree.
+  cpSync(PROJECT_BASIC, dir, { recursive: true, verbatimSymlinks: true });
+  created.push(dir);
+  return dir;
+}
+
+/** Run the CLI with `args`; `cwd` lets a test rely on the directory default. */
+function run(args: string[], cwd?: string) {
+  return spawnSync('node', [CLI, ...args], { encoding: 'utf8', cwd });
+}
+
+/**
+ * An empty project with the two files `create addon` needs — a manifest to take
+ * the package name from and a config to append to.
+ */
+function tempProject(label: string): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), `cybermp-cli-${label}-`)));
+  mkdirSync(join(dir, 'addons'), { recursive: true });
+  writeFileSync(join(dir, 'package.json'), `${JSON.stringify({ name: 'night-city' })}\n`);
+  writeFileSync(
+    join(dir, 'cybermp.config.json'),
+    `${JSON.stringify({ addons: { local: ['addons/*'] } })}\n`,
+  );
+  created.push(dir);
+  return dir;
+}
+
+describe('cybermp create addon', () => {
+  it('scaffolds an addon and records it in addons.local', () => {
+    const dir = tempProject('create');
+    const r = run(['create', 'addon', 'hud', '--no-install', dir]);
+
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('created addon hud');
+    expect(existsSync(join(dir, 'addons/hud/package.json'))).toBe(true);
+    const config = JSON.parse(readFileSync(join(dir, 'cybermp.config.json'), 'utf8')) as {
+      addons: { local: string[] };
+    };
+    expect(config.addons.local).toContain('./addons/hud');
+  });
+
+  it('exits 2 for an invalid name and writes nothing', () => {
+    const dir = tempProject('create-bad-name');
+    const r = run(['create', 'addon', 'Hud!', '--no-install', dir]);
+
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('Usage:');
+    expect(existsSync(join(dir, 'addons/Hud!'))).toBe(false);
+  });
+
+  it('exits 2 for a reserved name and writes nothing', () => {
+    const dir = tempProject('create-reserved');
+    const r = run(['create', 'addon', 'core', '--no-install', dir]);
+
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('create.reserved-name');
+    expect(r.stderr).toContain('Usage:');
+    expect(existsSync(join(dir, 'addons/core'))).toBe(false);
+  });
+
+  it('exits 2 for a name another addon already uses', () => {
+    const dir = tempProject('create-duplicate');
+    mkdirSync(join(dir, 'addons', 'hud'), { recursive: true });
+    writeFileSync(
+      join(dir, 'addons/hud/package.json'),
+      `${JSON.stringify({ name: 'taken-hud', cybermp: { resource: 'hud' } }, null, 2)}\n`,
+    );
+    writeFileSync(join(dir, 'addons/hud/resource.toml'), 'author = "taken"\n');
+
+    const r = run(['create', 'addon', 'hud', '--no-install', dir]);
+
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('create.duplicate-name');
+    expect(r.stderr).toContain('Usage:');
+  });
+});
+
+it('accepts the filter flag over the CLI', () => {
+  const FILTER_FIXTURE = copyProject('filter');
+  const r = run(['build', '--filter=hud'], FILTER_FIXTURE);
+  expect(r.status).toBe(0);
+  expect(r.stdout).toContain('hud');
+});
+
+it('fails a build whose filter names no addon', () => {
+  const FILTER_FIXTURE = copyProject('unknown-filter');
+  const r = run(['build', '--filter=ghost'], FILTER_FIXTURE);
+
+  expect(r.status).toBe(1);
+  expect(r.stderr).toContain('build.unknown-filter');
+  expect(r.stderr).toContain('gamemode, hud');
+  expect(existsSync(join(FILTER_FIXTURE, 'resources'))).toBe(false);
+});
+
+it('refuses --watch as a usage error instead of building once', () => {
+  const WATCH_FIXTURE = copyProject('watch');
+  const r = run(['build', '--watch'], WATCH_FIXTURE);
+
+  expect(r.status).toBe(2);
+  expect(r.stderr).toContain('--watch');
+  expect(r.stderr).toContain('not available yet');
+  expect(r.stderr).toContain('Usage:');
+  expect(existsSync(join(WATCH_FIXTURE, 'resources'))).toBe(false);
+});
+
+it('exits 1 and prints the code when check finds a stale server.toml', () => {
+  const STALE_FIXTURE = copyProject('stale');
+  const r = run(['check'], STALE_FIXTURE);
+  expect(r.status).toBe(1);
+  expect(r.stderr).toContain('serverToml.stale');
+});
+
+it('expects the generated resource unless check is given --no-redscripts', () => {
+  // Redscripts on (the fixture disables them), no `.reds` to compile: a build
+  // would still write `final_redscripts` first, so the old list is stale —
+  // until the flag says the build it mirrors skips the stage.
+  const FIXTURE = copyProject('check-no-redscripts');
+  writeFileSync(
+    join(FIXTURE, 'cybermp.config.json'),
+    `${JSON.stringify({ addons: { local: ['addons/*'] } }, null, 2)}\n`,
+  );
+  writeFileSync(
+    join(FIXTURE, 'server.toml'),
+    'tcp_host = "0.0.0.0:7777"\n\nresources = ["gamemode", "hud"]\n',
+  );
+
+  const withoutFlag = run(['check'], FIXTURE);
+  expect(withoutFlag.status).toBe(1);
+  expect(withoutFlag.stderr).toContain('serverToml.stale');
+
+  const withFlag = run(['check', '--no-redscripts'], FIXTURE);
+  expect(withFlag.status).toBe(0);
+  expect(withFlag.stderr).not.toContain('serverToml.stale');
+});
+
+it('reports a clashing redscripts output as a config error', () => {
+  // The CI gate must fail the project for the real reason, not report a stale
+  // list the user cannot fix by rebuilding.
+  const FIXTURE = copyProject('check-clash');
+  writeFileSync(
+    join(FIXTURE, 'cybermp.config.json'),
+    `${JSON.stringify({ addons: { local: ['addons/*'] }, redscripts: { output: 'gamemode' } }, null, 2)}\n`,
+  );
+
+  const r = run(['check'], FIXTURE);
+  expect(r.status).toBe(1);
+  expect(r.stderr).toContain('config.bad-value');
+});
+
+it('wires --types through init and create addon', () => {
+  // The library suite covers the pins; this is the flag's journey through
+  // `parseArgs` — a flag declared everywhere but not parsed is a silent exit 2.
+  const target = realpathSync(mkdtempSync(join(tmpdir(), 'cybermp-cli-init-')));
+  created.push(target);
+
+  const official = run(['init', 'official', '--types=official', '--no-install'], target);
+  expect(official.status).toBe(0);
+  const theOfficial = JSON.parse(
+    readFileSync(join(target, 'official/addons/gamemode/package.json'), 'utf8'),
+  ) as { devDependencies: Record<string, string> };
+  expect(theOfficial.devDependencies['@cybermp/client-types']).toBeDefined();
+  expect(theOfficial.devDependencies['@cybermp-community/client-types']).toBeUndefined();
+
+  const blocked = run(['init', 'blocked', '--types=community', '--no-install'], target);
+  expect(blocked.status).toBe(1);
+  expect(blocked.stderr).toContain('types.blocked');
+  expect(blocked.stderr).toContain('--types=official');
+  expect(existsSync(join(target, 'blocked'))).toBe(false);
+
+  const addon = run(
+    ['create', 'addon', 'hud', 'official', '--types=official', '--no-install'],
+    target,
+  );
+  expect(addon.status).toBe(0);
+  const hudPackage = JSON.parse(
+    readFileSync(join(target, 'official/addons/hud/package.json'), 'utf8'),
+  ) as { devDependencies: Record<string, string> };
+  expect(hudPackage.devDependencies['@cybermp/server-types']).toBeDefined();
+});
+
+describe('cybermp usage errors', () => {
+  it('exits 2 and prints usage when no command is given', () => {
+    const r = run([]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('Usage:');
+    expect(r.stdout).toBe('');
+  });
+
+  it('exits 2 on an unknown command', () => {
+    const r = run(['publish']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('publish');
+  });
+
+  it('exits 2 on an unknown option', () => {
+    const r = run(['build', '--wat']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('--wat');
+  });
+
+  it('exits 2 on a surplus positional', () => {
+    expect(run(['check', 'a', 'b']).status).toBe(2);
+  });
+
+  it('prints help and exits 0 for --help', () => {
+    const r = run(['--help']);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('Usage:');
+    expect(r.stdout).toContain('build [dir]');
+  });
+});

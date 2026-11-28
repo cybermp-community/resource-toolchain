@@ -1,0 +1,8 @@
+{
+  "addons": {
+    "local": ["addons/*"]
+  },
+  "redscripts": {
+    "enabled": false
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "@cybermp-fixtures/badbrowser",
+  "version": "1.0.0",
+  "private": true,
+  "cybermp": {
+    "resource": "badbrowser",
+    "build": {
+      "browser": {
+        "build": "node -e \"process.exit(1)\""
+      }
+    }
+  }
+}

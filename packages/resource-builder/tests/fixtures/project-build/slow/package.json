@@ -1,0 +1,14 @@
+{
+  "name": "@cybermp-fixtures/slow",
+  "version": "1.0.0",
+  "private": true,
+  "cybermp": {
+    "resource": "slow",
+    "build": {
+      "browser": {
+        "build": "node -e \"setTimeout(function () {}, 5000)\"",
+        "timeout": 200
+      }
+    }
+  }
+}

@@ -1,0 +1,111 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: node ${{ matrix.node }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        # The floor of `engines` and the current LTS: Node introduces no
+        # breaking change in between that this toolchain relies on, so a third
+        # middle line would re-run the same check.
+        node: [22, 26]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # No `version`: pnpm/action-setup@v4 reads `packageManager` from the root
+      # package.json (pnpm@12.15.0). Passing a version here as well aborts the
+      # step with "Multiple versions of pnpm specified".
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Both CLI suites spawn the built bin (`dist/cli.js`), and `dist/` is not
+      # committed, so a fresh checkout must build before it tests. The plan
+      # lists the commands; the order is the one that can pass.
+      - name: Build
+        run: pnpm -r build
+
+      - name: Test
+        run: pnpm -r test
+
+      # The type-package gate reads templates/types.json, builds the smallest
+      # addon per realm, installs the pinned type package and runs `tsc
+      # --noEmit`; a pin that disagrees with the table fails the job.
+      - name: Type-package gate
+        run: node scripts/types-smoke.mjs
+
+  redscript-cli:
+    # A literal, because `env` is not an available context in a job name.
+    name: redscript-cli 0.5.31 (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Upstream publishes no Linux x86_64 binary for this version, so the
+      # compiler is built from source here and published as a toolchain release
+      # asset. The version must match the pin table the builder downloads from:
+      # `packages/resource-builder/src/redscripts/compilers.ts`.
+      REDSCRIPT_VERSION: 0.5.31
+    steps:
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build redscript-cli from source
+        shell: bash
+        run: |
+          git clone --depth 1 --branch "v${REDSCRIPT_VERSION}" \
+            https://github.com/jac3km4/redscript redscript
+          cargo build --release --manifest-path redscript/Cargo.toml -p redscript-cli
+
+      # The artifact carries the name the builder's pin table expects. A
+      # rebuild is not guaranteed to reproduce the published bytes, so the
+      # digest is reported instead of assumed: replacing the published asset
+      # means re-pinning the digest in compilers.ts in the same change.
+      - name: Stage the artifact
+        shell: bash
+        run: |
+          install -m 755 redscript/target/release/redscript-cli redscript-cli-linux-x64
+          digest=$(sha256sum redscript-cli-linux-x64 | cut -d' ' -f1)
+          echo "${digest}  redscript-cli-linux-x64" > redscript-cli-linux-x64.sha256
+          cat redscript-cli-linux-x64.sha256
+          {
+            echo "### redscript-cli ${REDSCRIPT_VERSION} (linux x64)"
+            echo
+            echo '```text'
+            cat redscript-cli-linux-x64.sha256
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the compiler
+        uses: actions/upload-artifact@v4
+        with:
+          name: redscript-cli-linux-x64
+          path: |
+            redscript-cli-linux-x64
+            redscript-cli-linux-x64.sha256
+          if-no-files-found: error
+          retention-days: 30

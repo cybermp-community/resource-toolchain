@@ -9,6 +9,15 @@
     "resource.toml"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cybermp-community/resource-toolchain.git",
+    "directory": "packages/addon"
+  },
+  "bugs": {
+    "url": "https://github.com/cybermp-community/resource-toolchain/issues"
+  },
+  "homepage": "https://github.com/cybermp-community/resource-toolchain/tree/main/packages/addon#readme",
   "type": "module",
   "exports": {
     ".": {
@@ -37,12 +46,17 @@
   },
   "scripts": {
     "build": "tsdown",
+    "prepublishOnly": "pnpm build && pnpm test",
     "test": "vitest run",
     "test:watch": "vitest"
   },
   "devDependencies": {
+    "@types/node": "^26.6.11",
     "tsdown": "^0.23.7",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "smol-toml": "^1.9.1"
   }
 }

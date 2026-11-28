@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.cybermp-community.dev/builder/config.json",
+  "title": "CyberMP project configuration",
+  "description": "Project-wide settings for a CyberMP project, read from cybermp.config.json in the project root. The file is optional; every field has a default. server.toml and per-addon build settings are not project keys.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional schema URL for editor completion."
+    },
+    "resourcesDir": {
+      "type": "string",
+      "default": "resources",
+      "description": "Directory passed to the server as -rdir. Relative values are resolved against the project root; the default `resources` is resolved the same way, so the effective path is always absolute."
+    },
+    "workDir": {
+      "type": "string",
+      "default": ".cybermp",
+      "description": "Build state directory: compiler cache and unpacked release addons. Relative values are resolved against the project root; the default `.cybermp` is resolved the same way, so the effective path is always absolute."
+    },
+    "addons": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Addon discovery, ordering and materialization settings.",
+      "properties": {
+        "local": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["addons/*"],
+          "description": "Directory globs, relative to the project root, that resolve local source addons. Absolute globs and `..` segments are rejected."
+        },
+        "order": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Explicit addon load order. Addons not listed follow in dependency-graph order."
+        },
+        "overrides": {
+          "type": "object",
+          "default": {},
+          "description": "Manifest edits applied to the materialized addon copy, keyed by addon name.",
+          "additionalProperties": { "$ref": "#/$defs/addonOverride" }
+        },
+        "disabled": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Addons kept installed but neither built nor listed in server.toml."
+        },
+        "extraResources": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Hand-managed resources in resourcesDir, copied into server.toml as they are."
+        }
+      }
+    },
+    "redscripts": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Redscript compilation settings.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether final_redscripts is built at all."
+        },
+        "compilerVersion": {
+          "type": "string",
+          "default": "0.5.31",
+          "description": "Pinned redscript-cli version, compatible with the core baseline."
+        },
+        "platform": {
+          "enum": ["win", "linux"],
+          "description": "Optional platform whose compiler and core baseline are used. When absent, the builder resolves the effective platform where it needs one: this field, then the first server platform, then the host platform."
+        },
+        "baseline": {
+          "type": "string",
+          "default": "core",
+          "examples": ["core", "none"],
+          "description": "`core` uses the downloaded core baseline; `none` compiles together with the core sources; any other value is a path to a baseline file."
+        },
+        "output": {
+          "type": "string",
+          "default": "final_redscripts",
+          "pattern": "^[a-z0-9][a-z0-9_-]*$",
+          "description": "Resource name of the compiled scripts: one lowercase path segment. `core`, `mp`, `resources` and `hotreload` are reserved, and the name may not be one the project already uses as an addon or hand-managed resource."
+        }
+      }
+    },
+    "server": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Downloaded CyberMP server builds.",
+      "properties": {
+        "platforms": {
+          "type": "array",
+          "items": { "enum": ["win", "linux"] },
+          "description": "Platform builds to keep downloaded. Defaults to the host platform."
+        },
+        "version": {
+          "type": "string",
+          "description": "Pinned server release tag; the latest release when absent."
+        }
+      }
+    }
+  },
+  "$defs": {
+    "addonOverride": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Manifest fields a project may override on a materialized addon copy.",
+      "properties": {
+        "cef_url": { "type": "string" },
+        "hotreload": { "type": "boolean" },
+        "use_game_natives": { "type": "boolean" }
+      }
+    }
+  }
+}

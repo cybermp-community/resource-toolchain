@@ -1,0 +1,26 @@
+node_modules/
+.pnpm-store/
+*.log
+
+# CyberMP binaries, server data and build outputs
+.cybermp/
+mp/
+cache/
+logs/
+crashdumps/
+tmp/
+*.zip
+resources/
+
+# Environment and secrets
+.env
+.env.*.local
+
+# Git, editors and docs
+.git/
+.github/
+.idea/
+.vscode/
+README.md
+Dockerfile
+docker-compose*.yml

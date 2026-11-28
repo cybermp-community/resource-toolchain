@@ -1,0 +1,3 @@
+# Manifest of the `addon-cache` fixture: it ships compiled redscript caches,
+# which the toolchain rebuilds from source and refuses to install.
+client_script = ["./client.js"]

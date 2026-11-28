@@ -1,0 +1,21 @@
+#:schema https://schemas.cyber.mp/server/schema.json
+
+tcp_host = "0.0.0.0:2077"
+udp_host = "0.0.0.0:2077"
+
+max_players = 64
+
+disable_voice = false
+
+# Resources the server loads, in load order. `cybermp build` rewrites this list
+# from the project: the generated scripts first, then every addon.
+resources = ["final_redscripts", "gamemode"]
+
+ep2_dlc_enabled = false
+
+cef_debug = false
+
+[core]
+nametags = true
+disable_switch_seats = true
+delete_map_objects = true

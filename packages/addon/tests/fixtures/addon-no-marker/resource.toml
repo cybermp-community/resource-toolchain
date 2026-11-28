@@ -1,0 +1,2 @@
+# Manifest of the `addon-no-marker` fixture: `package.json` has no `cybermp`.
+client_script = ["./client.js"]

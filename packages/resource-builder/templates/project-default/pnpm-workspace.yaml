@@ -1,0 +1,6 @@
+packages:
+  - "addons/*"
+  - "addons/*/browser"
+
+allowBuilds:
+  esbuild: true

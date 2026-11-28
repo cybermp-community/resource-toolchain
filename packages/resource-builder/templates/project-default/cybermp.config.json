@@ -1,0 +1,6 @@
+{
+  "$schema": "./node_modules/@cybermp-community/resource-builder/schema/config.json",
+  "addons": {
+    "local": ["addons/*"]
+  }
+}

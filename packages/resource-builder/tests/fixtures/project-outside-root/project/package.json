@@ -1,0 +1,8 @@
+{
+  "name": "cybermp-fixture-project-outside-root",
+  "version": "0.0.0",
+  "private": true,
+  "dependencies": {
+    "@cybermp-fixtures/outer-addon": "1.0.0"
+  }
+}

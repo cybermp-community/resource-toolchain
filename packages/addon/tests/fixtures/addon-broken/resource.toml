@@ -1,0 +1,2 @@
+# Manifest of the `addon-broken` fixture: the server script was never shipped.
+server_script = ["./nope.js"]

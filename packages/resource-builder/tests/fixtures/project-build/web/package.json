@@ -1,0 +1,13 @@
+{
+  "name": "@cybermp-fixtures/web",
+  "version": "1.0.0",
+  "private": true,
+  "cybermp": {
+    "resource": "web",
+    "build": {
+      "browser": {
+        "build": "node -e \"const fs=require('node:fs');fs.mkdirSync('dist',{recursive:true});fs.writeFileSync('dist/index.html','built by the addon')\""
+      }
+    }
+  }
+}
