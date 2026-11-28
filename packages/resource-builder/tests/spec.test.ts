@@ -37,3 +37,30 @@ it('reads a bare path relative to the project root, not the process cwd', () => 
     process.chdir(cwd);
   }
 });
+
+/**
+ * The range reaches a package-manager process, and on Windows that process runs
+ * behind `cmd.exe`, where `&`, `|`, `>` and `%` are syntax `^` cannot fully
+ * escape. A semver range never needs any of them.
+ */
+it('refuses a range that a shell would treat as syntax', () => {
+  for (const spec of ['@acme/hud@^1.0.0&calc', '@acme/hud@1;calc', '@acme/hud@%PATH%']) {
+    expect(() => parseAddonSpec(spec)).toThrowError(/spec\.npm.*version range/);
+  }
+  expect(parseAddonSpec('@acme/hud@^1.0.0')).toEqual({
+    kind: 'npm',
+    name: '@acme/hud',
+    range: '^1.0.0',
+  });
+  // `||` is a valid OR range and is escaped for the shell, not refused.
+  expect(parseAddonSpec('@acme/hud@^1 || ^2')).toEqual({
+    kind: 'npm',
+    name: '@acme/hud',
+    range: '^1 || ^2',
+  });
+  expect(parseAddonSpec('@acme/hud@>=1 <2')).toEqual({
+    kind: 'npm',
+    name: '@acme/hud',
+    range: '>=1 <2',
+  });
+});

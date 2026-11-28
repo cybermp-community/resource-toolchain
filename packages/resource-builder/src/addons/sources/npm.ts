@@ -221,8 +221,14 @@ export async function addNpmAddon(
 /**
  * Run `<pm> <args…>` in `root`.
  *
- * Output is captured so a failure can show the package manager's own reason;
- * `shell` is on for Windows, where the binaries are `.cmd` shims.
+ * Output is captured so a failure can show the package manager's own reason.
+ *
+ * Windows needs care: the binaries are `.cmd` shims, so `shell` is on, and Node
+ * then joins the argument array with spaces for `cmd.exe` to parse. That makes
+ * `@acme/hud@^1.0.0` arrive as `@acme/hud@1.0.0` — the caret escapes the `1` —
+ * and lets `&`, `|` or `>` split the command. The command line is therefore
+ * assembled here with every cmd metacharacter escaped, and the spec parser
+ * refuses a range containing anything `^` cannot protect (`%`, quotes, `&`).
  *
  * Errors: `pm.missing` and `pm.failed`.
  */
@@ -231,14 +237,17 @@ export async function runPackageManager(
   pm: PackageManager,
   args: readonly string[],
 ): Promise<void> {
+  const windows = process.platform === 'win32';
   const command = [pm, ...args].join(' ');
   const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
     (resolveRun, rejectRun) => {
-      const child = spawn(pm, [...args], {
-        cwd: root,
-        env: process.env,
-        shell: process.platform === 'win32',
-      });
+      const child = windows
+        ? spawn([pm, ...args.map(quoteForCmd)].join(' '), {
+            cwd: root,
+            env: process.env,
+            shell: true,
+          })
+        : spawn(pm, [...args], { cwd: root, env: process.env });
       let stdout = '';
       let stderr = '';
 
@@ -346,4 +355,16 @@ function isErrno(error: unknown, code: string): boolean {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Escape one argument for a `cmd.exe` command line.
+ *
+ * `^` is cmd's escape character, so prefixing every metacharacter with it makes
+ * the shell pass the character through unchanged (`@acme/hud@^1.0.0` stays
+ * intact). `%` is expanded before `^` is processed and cannot be protected this
+ * way — the spec parser rejects it instead of relying on this function.
+ */
+function quoteForCmd(argument: string): string {
+  return argument.replace(/([()^"<>&|\s])/g, '^$1');
 }

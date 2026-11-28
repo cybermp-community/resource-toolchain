@@ -77,6 +77,16 @@ const URL_PATTERN = /^https?:\/\//i;
 const PACKAGE_NAME_PATTERN = /^(?:@[^/@\s]+\/)?[^/@\s]+$/;
 
 /**
+ * A semver range and nothing else.
+ *
+ * Deliberately narrower than npm's grammar: no `&`, `|`, `%`, quotes or
+ * backslashes, because the range is handed to a package manager process and on
+ * Windows that means a `cmd.exe` command line. Everything a real range needs —
+ * `^ ~ * x X - . + < > =` and spaces — is allowed.
+ */
+const RANGE_PATTERN = /^[A-Za-z0-9.+~^*<>=| -]+$/;
+
+/**
  * Parse an addon spec.
  *
  * Prefixes and URLs are recognized first, then a filesystem path (explicit `./`,
@@ -185,6 +195,16 @@ function parseNpm(value: string): NpmAddonSpec {
   }
   if (range === '') {
     throw new BuilderError('spec.npm', `\`${value}\` has an empty version range`);
+  }
+  if (range !== undefined && !RANGE_PATTERN.test(range)) {
+    // The range reaches the package manager as an argv entry, and on Windows it
+    // is pasted into a `cmd.exe` command line where `&`, `|`, `%` and friends
+    // are syntax. A semver range never needs them, so refuse the shape outright
+    // instead of escaping per platform.
+    throw new BuilderError(
+      'spec.npm',
+      `\`${range}\` is not a version range: use semver (\`^1.2.0\`, \`~1.2\`, \`1.x\`, \`>=1 <2\`)`,
+    );
   }
 
   return range === undefined ? { kind: 'npm', name } : { kind: 'npm', name, range };
