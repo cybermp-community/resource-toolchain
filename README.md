@@ -212,8 +212,9 @@ already out, nothing is tagged and `--resume` finishes the release once the
 cause is fixed. In CI the same script runs from the `release` workflow
 (`workflow_dispatch` with a version input, `NPM_TOKEN` secret).
 
-CI runs `pnpm -r build`, `pnpm -r test` and the type gate on Node 22 and 24 on
-Ubuntu and Windows, and builds `redscript-cli` 0.5.31 from source on Ubuntu,
+CI runs `pnpm -r build`, `pnpm -r test` and the type gate on Node 22, 24 and 26
+— the oldest supported line plus both newer LTS lines — on Ubuntu and Windows,
+and builds `redscript-cli` 0.5.31 from source on Ubuntu,
 uploading it as the `redscript-cli-linux-x64` workflow artifact (the digest is
 printed to the job summary — publishing that asset means re-pinning it in
 `packages/resource-builder/src/redscripts/compilers.ts`).
