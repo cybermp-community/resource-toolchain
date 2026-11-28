@@ -199,10 +199,17 @@ Both packages move together: `@cybermp-community/resource-builder` depends on
 `resource-builder`, and only then tags `v<version>`:
 
 ```bash
-node scripts/release.mjs 0.1.0 --dry-run   # every check, nothing written
-node scripts/release.mjs 0.1.0             # bump, publish, commit, tag
-node scripts/release.mjs 0.1.0 --push      # ... and push commit + tag
+node scripts/release.mjs 0.1.0 --dry-run        # every check, nothing written
+node scripts/release.mjs 0.1.0                   # bump, publish, commit, tag
+node scripts/release.mjs 0.1.0 --push            # ... and push commit + tag
+node scripts/release.mjs 0.1.0 --no-publish      # bump, commit, tag; no registry
 ```
+
+`--no-publish` exists for a release that is recorded before the packages are on
+a registry: it runs the same preflight, build and test, writes the lockstep
+bump, commits and tags, but uploads nothing and needs no token. Running the same
+version later with `--resume` publishes both packages and keeps the tag that
+already points at HEAD.
 
 The script refuses to start on a dirty tree, a detached HEAD, a version that is
 not new, or a version the registry already serves; it runs the full build and
