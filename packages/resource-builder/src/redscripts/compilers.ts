@@ -36,7 +36,7 @@ export const COMPILERS: Record<string, Partial<Record<CompilerPlatform, Compiler
     },
     linux: {
       file: 'redscript-cli-linux-x64',
-      sha256: '729ab0f2fe66b9366f4e9e33341b9ec44ea19b5ae3ecbb89dc4eb0f09394a141',
+      sha256: 'abe7848233eb1701f92355813ffd00c11032b149ab70d94d29befe67d616f07a',
     },
   },
 };

@@ -174,7 +174,7 @@ packages/
 scripts/
   types-smoke.mjs    # the type-package gate: verifies templates/types.json against a real tsc run
   release.mjs        # lockstep release of both packages
-.github/workflows/   # ci.yml (matrix + redscript-cli), release.yml
+.github/workflows/   # ci.yml (matrix + compiler pin), redscript.yml, release.yml
 docs/design.md       # design notes: contract, sources, pipeline, supply chain
 ```
 
@@ -213,8 +213,15 @@ cause is fixed. In CI the same script runs from the `release` workflow
 (`workflow_dispatch` with a version input, `NPM_TOKEN` secret).
 
 CI runs `pnpm -r build`, `pnpm -r test` and the type gate on Node 22 and 26 —
-the floor of `engines` and the current LTS — on Ubuntu and Windows,
-and builds `redscript-cli` 0.5.31 from source on Ubuntu,
-uploading it as the `redscript-cli-linux-x64` workflow artifact (the digest is
-printed to the job summary — publishing that asset means re-pinning it in
-`packages/resource-builder/src/redscripts/compilers.ts`).
+the floor of `engines` and the current LTS — on Ubuntu and Windows, and a
+`compiler pin` job that downloads every pinned compiler asset and compares it
+with the digest in `packages/resource-builder/src/redscripts/compilers.ts`, so a
+pin that does not match the published bytes fails the build instead of the
+user's.
+
+The Linux compiler itself comes from the `redscript-cli` workflow
+(`.github/workflows/redscript.yml`): it builds `redscript-cli` from the upstream
+tag, prints the sha256 to the job summary and publishes it to a
+`redscript-v<version>` release in this repository. Upstream publishes only a
+Windows binary, so that release is the source for Linux; publishing a new build
+means updating the pin in the same change.

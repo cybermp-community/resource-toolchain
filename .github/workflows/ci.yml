@@ -59,53 +59,29 @@ jobs:
       - name: Type-package gate
         run: node scripts/types-smoke.mjs
 
-  redscript-cli:
-    # A literal, because `env` is not an available context in a job name.
-    name: redscript-cli 0.5.31 (linux)
+  compiler-pin:
+    # The builder refuses a compiler whose sha256 differs from the pin, so the
+    # pin has to be the digest of the bytes that are actually published. This
+    # downloads every pinned asset — the upstream release for Windows, this
+    # repository's `redscript-v<version>` release for Linux — and compares.
+    # Publishing a new build means re-pinning in the same change, or this job
+    # goes red.
+    name: compiler pin
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      # Upstream publishes no Linux x86_64 binary for this version, so the
-      # compiler is built from source here and published as a toolchain release
-      # asset. The version must match the pin table the builder downloads from:
-      # `packages/resource-builder/src/redscripts/compilers.ts`.
-      REDSCRIPT_VERSION: 0.5.31
+    timeout-minutes: 10
     steps:
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Build redscript-cli from source
-        shell: bash
-        run: |
-          git clone --depth 1 --branch "v${REDSCRIPT_VERSION}" \
-            https://github.com/jac3km4/redscript redscript
-          cargo build --release --manifest-path redscript/Cargo.toml -p redscript-cli
-
-      # The artifact carries the name the builder's pin table expects. A
-      # rebuild is not guaranteed to reproduce the published bytes, so the
-      # digest is reported instead of assumed: replacing the published asset
-      # means re-pinning the digest in compilers.ts in the same change.
-      - name: Stage the artifact
-        shell: bash
-        run: |
-          install -m 755 redscript/target/release/redscript-cli redscript-cli-linux-x64
-          digest=$(sha256sum redscript-cli-linux-x64 | cut -d' ' -f1)
-          echo "${digest}  redscript-cli-linux-x64" > redscript-cli-linux-x64.sha256
-          cat redscript-cli-linux-x64.sha256
-          {
-            echo "### redscript-cli ${REDSCRIPT_VERSION} (linux x64)"
-            echo
-            echo '```text'
-            cat redscript-cli-linux-x64.sha256
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload the compiler
-        uses: actions/upload-artifact@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
         with:
-          name: redscript-cli-linux-x64
-          path: |
-            redscript-cli-linux-x64
-            redscript-cli-linux-x64.sha256
-          if-no-files-found: error
-          retention-days: 30
+          node-version: 22
+
+      # While the repository is private the release asset needs a token; the
+      # script falls back to the API for that and needs nothing once it is
+      # public.
+      - name: Verify the published compiler against the pin table
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/verify-compiler-pin.mjs
