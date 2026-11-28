@@ -123,7 +123,8 @@ it('restores a bun dev dependency with --dev, not npm -D', async () => {
 
   expect(error).toMatchObject({ code: 'package.missing-marker' });
   const restore = restoreCall('bun');
-  expect({ restore, calls: calls() }).toMatchObject({ restore: expect.anything() });
+  if (restore === undefined) console.log('BUN CALLS', JSON.stringify(calls()));
+  expect(restore).toBeDefined();
   expect(restore?.args).toContain('--dev');
   expect(calls().some((call) => call.includes('\tadd -D '))).toBe(false);
   expect(sameDirectory(restore?.cwd ?? '', root)).toBe(true);
@@ -134,7 +135,8 @@ it('keeps -D for npm', async () => {
 
   expect(error).toMatchObject({ code: 'package.missing-marker' });
   const restore = restoreCall('npm');
-  expect({ restore, calls: calls() }).toMatchObject({ restore: expect.anything() });
+  if (restore === undefined) console.log('NPM CALLS', JSON.stringify(calls()));
+  expect(restore).toBeDefined();
   expect(restore?.args).toContain('-D');
   expect(sameDirectory(restore?.cwd ?? '', root)).toBe(true);
 });
