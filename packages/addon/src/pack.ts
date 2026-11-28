@@ -15,6 +15,16 @@ import { AddonError } from './errors.js';
 
 const run = promisify(execFile);
 
+/**
+ * The npm executable.
+ *
+ * On Windows `npm` is a `.cmd` shim, and `execFile` cannot spawn it without a
+ * shell, so the extension is required there. The `ENOENT` that a missing npm
+ * produces carries the resolved name in `syscall`, which
+ * {@link isMissingExecutable} matches by prefix.
+ */
+const NPM = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+
 /** Upper bound on one `npm pack` run; a hung npm must not hang the validator. */
 const TIMEOUT_MS = 60_000;
 
@@ -38,7 +48,7 @@ export async function listPackedFiles(dir: string): Promise<string[]> {
 
   let stdout: string;
   try {
-    ({ stdout } = await run('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], {
+    ({ stdout } = await run(NPM, ['pack', '--dry-run', '--json', '--ignore-scripts'], {
       cwd: dir,
       maxBuffer: 16 * 1024 * 1024,
       timeout: TIMEOUT_MS,
@@ -130,7 +140,12 @@ function firstValue(record: Record<string, unknown>): unknown {
 
 /** True when the spawn failed because the executable is not on `PATH`. */
 function isMissingExecutable(error: unknown): boolean {
-  return isRecord(error) && error.code === 'ENOENT' && error.syscall === 'spawn npm';
+  return (
+    isRecord(error) &&
+    error.code === 'ENOENT' &&
+    typeof error.syscall === 'string' &&
+    error.syscall.startsWith('spawn npm')
+  );
 }
 
 /** True when `execFile` killed the child because it ran past its timeout. */
