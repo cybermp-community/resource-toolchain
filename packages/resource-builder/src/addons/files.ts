@@ -59,19 +59,23 @@ export function expandFilePattern(
   const files: ExpandedFile[] = [];
   const seen = new Set<string>();
   for (const match of matches) {
-    if (seen.has(match)) continue;
-    seen.add(match);
+    // `globSync` returns the platform separator; every consumer compares these
+    // paths against `/`-separated manifest strings, so normalize once here —
+    // on Windows `browser\index.html` must read as `browser/index.html`.
+    const path = match.split(sep).join('/');
+    if (seen.has(path)) continue;
+    seen.add(path);
 
-    const real = realMatch(root, match, area);
+    const real = realMatch(root, path, area);
     if (real === undefined) continue;
     if (!isInside(root, real)) {
       throw new BuilderError(
         `${area}.path-outside`,
-        `\`file\` pattern \`${pattern}\` matches \`${match}\`, which resolves outside the addon ` +
+        `\`file\` pattern \`${pattern}\` matches \`${path}\`, which resolves outside the addon ` +
           `directory \`${root}\`; paths must stay inside the addon package`,
       );
     }
-    files.push({ path: match, real });
+    files.push({ path, real });
   }
   return files;
 }

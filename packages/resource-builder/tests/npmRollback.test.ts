@@ -58,6 +58,28 @@ function calls(): string[] {
 }
 
 /**
+ * Invocations as `{ pm, cwd, args }` with the working directory resolved.
+ *
+ * The fake records its own `process.cwd()`, which on Windows can be the short
+ * (`RUNNER~1`) form of the same directory while the test holds the long one, and
+ * drive-letter case differs too. Resolving both sides and folding case on
+ * Windows compares directories instead of spellings.
+ */
+function invocations(): { pm: string; cwd: string; args: string }[] {
+  return calls().map((line) => {
+    const [pm = '', cwd = '', ...rest] = line.split('\t');
+    return { pm, cwd: realpathSync(cwd), args: rest.join('\t') };
+  });
+}
+
+/** True when `actual` and `expected` name the same directory on this platform. */
+function sameDirectory(actual: string, expected: string): boolean {
+  const left = realpathSync(actual);
+  const right = realpathSync(expected);
+  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
+/**
  * Add `@acme/hud@^2.0.0` with `pm` on a project already declaring the package
  * in `devDependencies`. The fake installs a package with no `cybermp` marker,
  * so validation fails and the rollback runs.
@@ -90,7 +112,11 @@ it('restores a bun dev dependency with --dev, not npm -D', async () => {
   const { root, error } = await exercise('bun');
 
   expect(error).toMatchObject({ code: 'package.missing-marker' });
-  expect(calls()).toContain(`bun\t${realpathSync(root)}\tadd --dev @acme/hud@^1.0.0`);
+  const restore = invocations().find(
+    (call) => call.pm === 'bun' && call.args === 'add --dev @acme/hud@^1.0.0',
+  );
+  expect(restore).toBeDefined();
+  expect(sameDirectory(restore?.cwd ?? '', root)).toBe(true);
   expect(calls().some((call) => call.includes('\tadd -D '))).toBe(false);
 });
 
@@ -98,7 +124,11 @@ it('keeps -D for npm', async () => {
   const { root, error } = await exercise('npm');
 
   expect(error).toMatchObject({ code: 'package.missing-marker' });
-  expect(calls()).toContain(`npm\t${realpathSync(root)}\tadd -D @acme/hud@^1.0.0`);
+  const restore = invocations().find(
+    (call) => call.pm === 'npm' && call.args === 'add -D @acme/hud@^1.0.0',
+  );
+  expect(restore).toBeDefined();
+  expect(sameDirectory(restore?.cwd ?? '', root)).toBe(true);
 });
 
 /**
