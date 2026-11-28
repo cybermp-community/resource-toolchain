@@ -1,5 +1,10 @@
 # Dependencies
 node_modules/
+# Fixture projects need their fake installed packages committed.
+!packages/resource-builder/tests/fixtures/
+!packages/resource-builder/tests/fixtures/**/
+!packages/resource-builder/tests/fixtures/**/node_modules/
+!packages/resource-builder/tests/fixtures/**/node_modules/**
 
 # Build output
 dist/
