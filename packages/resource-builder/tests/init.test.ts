@@ -208,15 +208,12 @@ it('writes an example addon with a cybermp marker and build settings', async () 
   expect(marker['build']?.['browser']?.['dist']).toBe('dist');
 });
 
-it('pins the mixed set: community packages, official where a realm is blocked', async () => {
+it('pins the official set by default', async () => {
   const dir = target('types');
   await initProject({ dir, install: false });
 
   const table = readJson(TYPES_JSON) as Record<string, Record<string, string>>;
-  const community = table['community'] as Record<string, string>;
   const official = table['official'] as Record<string, string>;
-  const blocked = table['blocked'] as Record<string, string>;
-  expect(blocked['client-types']).toBeDefined();
 
   const addon = readJson(join(dir, 'addons/gamemode/package.json'))['devDependencies'] as Record<
     string,
@@ -226,19 +223,29 @@ it('pins the mixed set: community packages, official where a realm is blocked', 
     'devDependencies'
   ] as Record<string, string>;
 
-  // client is blocked in the community set, so the official package stands in.
   expect(addon['@cybermp/client-types']).toBe(`^${official['client-types']}`);
+  expect(addon['@cybermp/server-types']).toBe(`^${official['server-types']}`);
+  expect(browser['@cybermp/browser-types']).toBe(`^${official['browser-types']}`);
   expect(addon['@cybermp-community/client-types']).toBeUndefined();
-  expect(addon['@cybermp-community/server-types']).toBe(`^${community['server-types']}`);
-  expect(browser['@cybermp-community/browser-types']).toBe(`^${community['browser-types']}`);
+  expect(addon['@cybermp-community/server-types']).toBeUndefined();
+  expect(browser['@cybermp-community/browser-types']).toBeUndefined();
 
   // The global declaration imports exactly the package that was pinned.
   expect(readFileSync(join(dir, 'addons/gamemode/client/src/global.d.ts'), 'utf8')).toContain(
     "from '@cybermp/client-types'",
   );
   expect(readFileSync(join(dir, 'addons/gamemode/server/src/global.d.ts'), 'utf8')).toContain(
-    "from '@cybermp-community/server-types'",
+    "from '@cybermp/server-types'",
   );
+});
+
+it('refuses the community set for a realm the gate blocks', async () => {
+  const dir = target('types-community');
+
+  await expect(
+    initProject({ dir, install: false, types: 'community' }),
+  ).rejects.toThrowError(/types\.blocked.*--types=official/);
+  expect(existsSync(dir)).toBe(false);
 });
 
 it('pins one set for every realm with --types', async () => {
@@ -316,24 +323,14 @@ it('prints the next steps', async () => {
   expect(text).toContain('pnpm install');
 });
 
-it('says when the default type set fell back to the official package', async () => {
-  const dir = target('fallback-note');
+it('prints the next steps without a type-set note', async () => {
+  const dir = target('next-steps-note');
   const report = await initProject({ dir, install: false });
-
-  expect(report.typeFallbacks.map((fallback) => fallback.realm)).toContain('client');
   const text = initNextSteps(report);
-  expect(text).toContain('@cybermp-community/client-types');
-  expect(text).toContain('@cybermp/client-types');
-  expect(text).toMatch(/blocked by the typecheck gate/);
 
-  // An explicit set is the caller's choice, not a fallback worth warning about.
-  const official = await initProject({
-    dir: target('fallback-official'),
-    install: false,
-    types: 'official',
-  });
-  expect(official.typeFallbacks).toEqual([]);
-  expect(initNextSteps(official)).not.toContain('blocked by the typecheck gate');
+  // The default pins the official set for every realm, so nothing is substituted.
+  expect(text).not.toContain('blocked by the typecheck gate');
+  expect(initNextSteps(report)).not.toContain('@cybermp-community/');
 });
 
 it('refuses --types=none: the project template always carries typed addons', async () => {

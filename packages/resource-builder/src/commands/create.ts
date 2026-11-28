@@ -93,9 +93,9 @@ export interface CreateAddonOptions {
   /** Package manager override, as passed to `--pm`. */
   pm?: PackageManager;
   /**
-   * Which type-package set to pin (`--types`). Absent pins the community set
-   * and falls forward to the official package for a realm the gate blocked;
-   * `none` installs no type package and declares `mp` as `unknown`.
+   * Which type-package set to pin (`--types`). Absent pins the official set;
+   * `community` opts into the community packages, `none` installs no type
+   * package and declares `mp` as `unknown`.
    */
   types?: TypesMode;
 }

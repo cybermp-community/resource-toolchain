@@ -5,20 +5,20 @@
  * Every typed realm (client, server, browser) needs a package that declares its
  * `mp` global. The toolchain ships two independent sets of those packages:
  *
- * - `community` — the community rewrite, the default for the ecosystem;
- * - `official` — the vendor packages, same API surface, different versions.
+ * - `official` — the vendor packages, the default for every scaffold;
+ * - `community` — the community rewrite, opt-in with `--types=community`.
  *
  * The sets are independent releases, so a version number means nothing across
  * them; only `tsc` decides whether a package is usable. `templates/types.json`
  * is the typecheck gate's output (`scripts/types-smoke.mjs`): it carries both
  * sets and a `blocked` table for community packages the gate proved broken.
  *
- * The default is therefore "community where it passes, official for a realm the
- * gate blocked", and `--types` pins one set for everything:
+ * `--types` pins one set for everything:
  *
  * - `community` refuses a blocked realm (`types.blocked`) instead of silently
  *   substituting another package — the caller asked for that set;
- * - `official` uses the official set for every realm;
+ * - `official` uses the official set for every realm and is what an absent
+ *   `--types` resolves to;
  * - `none` installs no type package and leaves the scaffold's `mp` global
  *   declared as `unknown`.
  *
@@ -83,8 +83,8 @@ export type TypePins = ReadonlyMap<TypedRealm, TypePin>;
  * Resolve one pin per requested realm.
  *
  * `mode` selects a set; `none` pins nothing and returns an empty map. Without a
- * mode a realm uses the community set unless the gate recorded it as blocked,
- * in which case the official set stands in.
+ * mode every realm uses the official set — the community set is opt-in with
+ * `--types=community` until the gate accepts it for every realm.
  *
  * Errors: `types.file`, `types.missing`, `types.blocked`.
  */
@@ -142,11 +142,10 @@ export function packageRoot(): string {
 /** Resolve one realm against an already-parsed table. */
 function resolveTypePin(table: TypeTable, realm: TypedRealm, mode?: TypeSet): TypePin {
   const suffix = `${realm}-types`;
-  const blocker = table.blocked[suffix];
 
-  if (mode === 'official' || (mode === undefined && blocker !== undefined)) {
-    return pinFrom(table, realm, 'official', mode === undefined ? 'default' : mode);
-  }
+  if (mode !== 'community') return pinFrom(table, realm, 'official', mode ?? 'default');
+
+  const blocker = table.blocked[suffix];
   if (blocker !== undefined) {
     throw new BuilderError(
       'types.blocked',
@@ -154,7 +153,7 @@ function resolveTypePin(table: TypeTable, realm: TypedRealm, mode?: TypeSet): Ty
         'pass `--types=official` to use the official package',
     );
   }
-  return pinFrom(table, realm, 'community', mode ?? 'default');
+  return pinFrom(table, realm, 'community', mode);
 }
 
 /** Build one pin from `set`, or fail with `types.missing`. */

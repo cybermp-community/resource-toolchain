@@ -99,10 +99,10 @@ Options:
   --template=<name>    Project template to render (init; default: project-default).
   --no-install         Skip the package manager install (init, create).
   --no-lint            Leave the biome config and dependency out (init).
-  --types=<set>        Type packages to pin (init, create): community or
-                       official. Default: community, with the official package
-                       for a realm the typecheck gate blocked. \`none\` (create
-                       only) installs no package and stubs \`mp\` as \`unknown\`.
+  --types=<set>        Type packages to pin (init, create): official or
+                       community. Default: official. \`community\` refuses a
+                       realm the typecheck gate blocked; \`none\` (create only)
+                       installs no package and stubs \`mp\` as \`unknown\`.
   --realms=<list>      Addon realms to scaffold (create): a comma-separated
                        subset of client, server, shared, browser; default
                        client,server.

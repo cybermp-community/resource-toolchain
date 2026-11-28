@@ -150,8 +150,8 @@ Downloads are treated as untrusted input:
   the staging tree, so a failed swap cannot destroy it, and leftovers from a
   crashed run are swept on entry.
 - `types.json` is a gate, not documentation: a type package version may only be
-  pinned there if the smoke test can typecheck it. `@cybermp-community/client-types`
-  currently fails `tsc` on `dist/precomputed/voice-chat.ts` (`TS2578`) in every
-  published version, so the client realm falls back to the official package and
-  the blocker is recorded in the file; `--types=community` refuses the fallback
-  instead of hiding it, and `--types=official` uses the official set everywhere.
+  pinned there if the smoke test can typecheck it. Official `@cybermp/*` pins are
+  the default. `@cybermp-community/client-types` currently fails `tsc` on
+  `dist/precomputed/voice-chat.ts` (`TS2578`) in every published version, so the
+  community set is opt-in: `--types=community` refuses that realm instead of
+  hiding the blocker, and `--types=none` leaves `mp` declared as `unknown`.

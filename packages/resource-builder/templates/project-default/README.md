@@ -51,8 +51,7 @@ The `cybermp` marker is what makes a directory an addon:
 ```
 
 The type packages each realm's `mp` global comes from are pinned by
-`cybermp init`: the community packages where the typecheck gate passes them, the
-official `@cybermp/*` package for a realm it has blocked. Pass
-`--types=community` or `--types=official` to pin one set for every realm, and
-bump the pins together with the CLI so the whole project compiles against one
-API version.
+`cybermp init`: the official `@cybermp/*` packages by default. Pass
+`--types=community` to pin the community set instead (it refuses a realm the
+typecheck gate has blocked until that package compiles), and bump the pins
+together with the CLI so the whole project compiles against one API version.

@@ -25,8 +25,8 @@
  * detect, and the shipped template is a pnpm workspace.
  *
  * The type packages come from `templates/types.json` (see `scaffold/types.ts`):
- * the community set, with the official package standing in for a realm the gate
- * recorded as blocked, or one set for everything with `types`.
+ * the official set by default, the community set with `--types=community`, or
+ * no package at all with `--types=none`.
  *
  * Errors, all `BuilderError` with a stable code: `init.directory-not-empty`,
  * `init.not-directory`, `init.bad-name`, `init.package-manager`,
@@ -83,8 +83,8 @@ export interface InitOptions {
   /** Include the biome config and its dev dependency. Defaults to `true`. */
   lint?: boolean;
   /**
-   * Which type-package set to pin (`--types`). Absent pins the community set
-   * and falls forward to the official package for a realm the gate blocked.
+   * Which type-package set to pin (`--types`). Absent pins the official set;
+   * `community` opts into the community packages, `none` into no package.
    */
   types?: TypesMode;
   /** Render into a non-empty directory, overwriting the files the template names. */
@@ -101,20 +101,6 @@ export interface InitReport {
   packageManager: PackageManager;
   /** Whether `<pm> install` ran. */
   installed: boolean;
-  /**
-   * Realms the default set had to pin from the official packages because the
-   * typecheck gate blocked the community one. Empty for an explicit `--types`.
-   */
-  typeFallbacks: TypeFallback[];
-}
-
-/** One realm where the default type set fell back to the official package. */
-export interface TypeFallback {
-  realm: TypedRealm;
-  /** Community package the gate blocked (`@cybermp-community/client-types`). */
-  blocked: string;
-  /** Official package pinned instead (`@cybermp/client-types`). */
-  pinned: string;
 }
 
 /**
@@ -143,7 +129,6 @@ export async function initProject(options: InitOptions): Promise<InitReport> {
   const packageManager = initPackageManager(target, options.pm);
   const template = templateDirectory(options.template ?? DEFAULT_TEMPLATE);
   const pins = resolveTypePins(TYPED_REALMS, options.types);
-  const typeFallbacks = fallbacksOf(pins, options.types);
   const vars = templateVars(name, packageManager, pins);
 
   await prepareTarget(target, options.force === true);
@@ -152,7 +137,7 @@ export async function initProject(options: InitOptions): Promise<InitReport> {
 
   if (installed) await runPackageManager(target, packageManager, ['install']);
 
-  return { dir: target, name, packageManager, installed, typeFallbacks };
+  return { dir: target, name, packageManager, installed };
 }
 
 /**
@@ -182,23 +167,15 @@ export function initPackageManager(dir: string, explicit?: string): PackageManag
 }
 
 /**
- * The lines `cybermp init` prints after a successful scaffold: what was
- * created, any realm where the default type set fell back to the official
- * package, and the three commands that take the project to a running server.
+ * The lines `cybermp init` prints after a successful scaffold: what was created
+ * and the three commands that take the project to a running server.
  */
 export function initNextSteps(report: InitReport): string {
   const installed = report.installed
     ? `installed dependencies with ${report.packageManager}`
     : `skipped the install; run \`${report.packageManager} install\` when ready`;
-  const fallbacks = report.typeFallbacks.map(
-    (fallback) =>
-      `note: ${fallback.blocked} is blocked by the typecheck gate; pinned ` +
-      `${fallback.pinned} for the ${fallback.realm} realm instead ` +
-      '(pass --types=official to pin the official set everywhere)',
-  );
   return [
     `created ${report.name} in ${report.dir} (${installed})`,
-    ...fallbacks,
     'next steps:',
     '  cybermp download   # fetch the CyberMP server binaries',
     '  cybermp build      # build the addons and rewrite server.toml',
@@ -356,31 +333,11 @@ function builderRange(root: string): string {
 }
 
 /**
- * The realms the default resolution had to pin from the official set.
- *
- * Only the default can fall back: `--types=official` is the caller asking for
- * the official packages, so it is not a surprise to report.
- */
-function fallbacksOf(pins: TypePins, mode: TypesMode | undefined): TypeFallback[] {
-  if (mode !== undefined) return [];
-  const fallbacks: TypeFallback[] = [];
-  for (const [realm, pin] of pins) {
-    if (pin.set !== 'official') continue;
-    fallbacks.push({
-      realm,
-      blocked: `@cybermp-community/${realm}-types`,
-      pinned: pin.name,
-    });
-  }
-  return fallbacks;
-}
-
-/**
  * Values every template renders with, including one type package per realm.
  *
- * A realm's package is not always from the same set — the default pins the
- * official package for a realm the gate blocked — so the name and the version
- * are separate variables rather than one prefix applied to every declaration.
+ * A project can be scaffolded with either published set and a realm can be left
+ * untyped (`--types=none` on `create addon`), so the name and the version are
+ * separate variables rather than one prefix applied to every declaration.
  */
 function templateVars(
   name: string,

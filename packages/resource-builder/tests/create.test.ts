@@ -127,11 +127,12 @@ it('creates a TS addon with the type packages the gate allows', async () => {
   expect(build['client']?.['entry']).toBe('client/src/index.ts');
   expect(build['server']?.['entry']).toBe('server/src/index.ts');
 
-  // client is blocked in the community set: the official package stands in.
+  // The default pins the official set for every realm.
   const dev = pkg['devDependencies'] as Record<string, string>;
   expect(dev['@cybermp/client-types']).toBeDefined();
+  expect(dev['@cybermp/server-types']).toBeDefined();
   expect(dev['@cybermp-community/client-types']).toBeUndefined();
-  expect(dev['@cybermp-community/server-types']).toBeDefined();
+  expect(dev['@cybermp-community/server-types']).toBeUndefined();
   expect(dev['@cybermp-community/browser-types']).toBeUndefined();
 
   for (const file of [
@@ -155,12 +156,9 @@ it('pins versions from types.json, per realm', async () => {
   const root = project('pins');
   const dir = await createAddon({ name: 'hud', dir: root, install: false });
   const dev = readJson(join(dir, 'package.json'))['devDependencies'] as Record<string, string>;
-  const table = typeTable();
-  const blocked = table['blocked'] as Record<string, string>;
 
-  expect(blocked['client-types']).toBeDefined();
   expect(dev['@cybermp/client-types']).toBe(`^${official()['client-types']}`);
-  expect(dev['@cybermp-community/server-types']).toBe(`^${community()['server-types']}`);
+  expect(dev['@cybermp/server-types']).toBe(`^${official()['server-types']}`);
 });
 
 it('pins one set for every realm with --types', async () => {
@@ -305,8 +303,8 @@ it('selects the realms named by --realms', async () => {
   const pkg = readJson(join(dir, 'package.json'));
   const dev = pkg['devDependencies'] as Record<string, string>;
   expect(dev['@cybermp/client-types']).toBe(`^${official()['client-types']}`);
-  expect(dev['@cybermp-community/browser-types']).toBe(`^${community()['browser-types']}`);
-  expect(dev['@cybermp-community/server-types']).toBeUndefined();
+  expect(dev['@cybermp/browser-types']).toBe(`^${official()['browser-types']}`);
+  expect(dev['@cybermp/server-types']).toBeUndefined();
 
   const marker = pkg['cybermp'] as Record<string, unknown>;
   const build = marker['build'] as Record<string, unknown>;

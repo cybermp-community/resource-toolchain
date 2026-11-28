@@ -136,32 +136,24 @@ environment variables — is in
 ## Types
 
 Each realm's `mp` global comes from a type package. `init` and `create addon`
-pin the community packages by default, taking the versions from
-`packages/resource-builder/templates/types.json` — the table the typecheck gate
-(`scripts/types-smoke.mjs`) verifies by building a minimal addon per realm,
-installing each pinned package and running `tsc --noEmit`; a pin that disagrees
-with the table fails the gate.
+pin the official `@cybermp/*` packages for every realm by default, taking the
+versions from `packages/resource-builder/templates/types.json` — the table the
+typecheck gate (`scripts/types-smoke.mjs`) verifies by building a minimal addon
+per realm, installing each pinned package and running `tsc --noEmit`; a pin that
+disagrees with the table fails the gate.
 
-`@cybermp-community/client-types` does not pass that gate at 2.6.1: it ships
-`.ts` sources, so `skipLibCheck` cannot hide `TS2578` in
-`dist/precomputed/voice-chat.ts`. The gate records the block in
-`templates/types.json`, and the default scaffold therefore pins the official
-`@cybermp/client-types` for the client realm while the server and browser
-realms use the community packages. That mixed default is what the toolchain
-recommends until the community package is fixed.
-
-- `--types=official` pins the vendor `@cybermp/*` packages for every realm.
-  This is the supported interim path when a community package does not
-  typecheck; it is the same scaffold on a different package set.
-- `--types=community` pins the community set and *refuses* a blocked realm
-  (`types.blocked`) rather than silently substituting — asking for a set means
-  asking for that set.
+- `--types=official` is the default: the vendor `@cybermp/*` packages.
+- `--types=community` pins the community set instead. It *refuses* a realm the
+  gate recorded as blocked (`types.blocked`) rather than silently substituting —
+  asking for a set means asking for that set. Today that is the client realm:
+  `@cybermp-community/client-types` 2.6.1 ships `.ts` sources, so `skipLibCheck`
+  cannot hide `TS2578` in `dist/precomputed/voice-chat.ts`.
 - `--types=none` (`create addon` only) installs no type package at all and
   declares `mp` as `unknown`; the scaffold still typechecks.
 
 The two sets are independent release lines: version numbers do not correspond.
 Both commands pin the exact version from `templates/types.json` as a caret range
-(`^2.6.1`); the CLI never resolves a registry `latest`.
+(`^2.7.1`); the CLI never resolves a registry `latest`.
 
 ## Migrating from `typescript-template`
 
