@@ -9,6 +9,15 @@
     "resource.toml"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cybermp-community/resource-toolchain.git",
+    "directory": "packages/addon"
+  },
+  "bugs": {
+    "url": "https://github.com/cybermp-community/resource-toolchain/issues"
+  },
+  "homepage": "https://github.com/cybermp-community/resource-toolchain/tree/main/packages/addon#readme",
   "type": "module",
   "exports": {
     ".": {

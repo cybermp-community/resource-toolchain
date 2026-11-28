@@ -9,6 +9,15 @@
     "build-tool"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cybermp-community/resource-toolchain.git",
+    "directory": "packages/resource-builder"
+  },
+  "bugs": {
+    "url": "https://github.com/cybermp-community/resource-toolchain/issues"
+  },
+  "homepage": "https://github.com/cybermp-community/resource-toolchain/tree/main/packages/resource-builder#readme",
   "type": "module",
   "exports": {
     ".": {
