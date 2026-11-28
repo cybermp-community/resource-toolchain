@@ -1,6 +1,4 @@
 import {
-  chmodSync,
-  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -14,16 +12,18 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import type { ResolvedAddon } from '../src/addons/types.js';
 import { buildRedscripts, collectRedscripts } from '../src/redscripts/build.js';
+import { writeFakeBinary } from './fixtures/fakeBinary.js';
 
 /**
  * The compiler is never the real binary here: the committed fixture script
- * (`fixtures/fake-redscript-cli.mjs`) selects its behaviour from its own file
- * name, and each test gets fresh copies in a scratch directory, made
- * executable, so no real compile ever runs and nothing is shared between
- * tests.
+ * (`fixtures/fake-redscript-cli.cjs`) selects its behaviour from its own file
+ * name, and each test gets fresh copies in a scratch directory, installed
+ * behind the platform launcher, so no real compile ever runs and nothing is
+ * shared between tests.
  */
-const FIXTURE_CLI = fileURLToPath(
-  new URL('./fixtures/fake-redscript-cli.mjs', import.meta.url),
+const FIXTURE_CLI = readFileSync(
+  fileURLToPath(new URL('./fixtures/fake-redscript-cli.cjs', import.meta.url)),
+  'utf8',
 );
 
 let ROOT: string;
@@ -42,15 +42,11 @@ function scratch(label: string): string {
 }
 
 /**
- * Copy the fixture under a mode-specific name — the fixture picks its
- * behaviour (`ok`, `fail`, `hang`, `garbage`, `noisy`) from that name — and
- * make it executable.
+ * Install the fixture under a mode-specific name — the fixture picks its
+ * behaviour (`ok`, `fail`, `hang`, `garbage`, `noisy`) from that name.
  */
 function fakeCompiler(mode: 'ok' | 'fail' | 'garbage' | 'hang' | 'noisy'): string {
-  const file = join(ROOT, `fake-redscript-cli-${mode}.mjs`);
-  copyFileSync(FIXTURE_CLI, file);
-  chmodSync(file, 0o755);
-  return file;
+  return writeFakeBinary(ROOT, `fake-redscript-cli-${mode}`, FIXTURE_CLI);
 }
 
 /**

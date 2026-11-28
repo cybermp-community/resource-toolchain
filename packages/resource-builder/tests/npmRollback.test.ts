@@ -7,7 +7,6 @@
  * `npm` binaries on `PATH` and the recorded argument list is the assertion.
  */
 import {
-  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -15,37 +14,34 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { addNpmAddon, type PackageManager } from '../src/addons/sources/npm.js';
 import type { BuilderError } from '../src/errors.js';
-
-const INITIAL_PATH = process.env.PATH;
+import { prependToPath, writeFakeBinary } from './fixtures/fakeBinary.js';
 
 let TEMP: string;
 let FAKE_PM_LOG: string;
+/** Puts `PATH` back the way it was; from `prependToPath`. */
+let restorePath: () => void;
 
-beforeAll(async () => {
+beforeAll(() => {
   TEMP = mkdtempSync(join(tmpdir(), 'cybermp-npm-rollback-'));
   FAKE_PM_LOG = join(TEMP, 'pm.log');
   writeFileSync(FAKE_PM_LOG, '');
 
   const bin = join(TEMP, 'bin');
-  await mkdir(bin, { recursive: true });
   for (const pm of ['bun', 'npm'] as const) {
-    await writeFile(join(bin, `${pm}.cjs`), fakePackageManager(pm));
-    await writeFile(join(bin, pm), `#!/bin/sh\nexec node "$(dirname "$0")/${pm}.cjs" "$@"\n`);
-    chmodSync(join(bin, pm), 0o755);
+    writeFakeBinary(bin, pm, fakePackageManager(pm));
   }
 
-  process.env.PATH = `${bin}:${INITIAL_PATH ?? ''}`;
+  restorePath = prependToPath(bin);
   process.env.FAKE_PM_LOG = FAKE_PM_LOG;
 });
 
 afterAll(() => {
-  process.env.PATH = INITIAL_PATH;
+  restorePath();
   delete process.env.FAKE_PM_LOG;
   rmSync(TEMP, { recursive: true, force: true });
 });
@@ -111,8 +107,7 @@ it('keeps -D for npm', async () => {
  * A dev-flagged add is the rollback and is only recorded.
  */
 function fakePackageManager(name: string): string {
-  return `#!/usr/bin/env node
-const { appendFileSync, mkdirSync, writeFileSync } = require('node:fs');
+  return `const { appendFileSync, mkdirSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 
 const args = process.argv.slice(2);

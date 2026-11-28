@@ -7,7 +7,7 @@
  * the network.
  */
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -25,6 +25,7 @@ import {
   updateAddon,
 } from '../src/commands/addons.js';
 import { loadConfigSync } from '../src/config.js';
+import { prependToPath, writeFakeBinary } from './fixtures/fakeBinary.js';
 
 let TEMP: string;
 let ROOT: string;
@@ -42,8 +43,8 @@ let latestZip: Buffer;
 let pinnedZip: Buffer;
 let brokenLatestZip: Buffer;
 let brokenManifestZip: Buffer;
-
-const INITIAL_PATH = process.env.PATH;
+/** Puts `PATH` back the way it was; from `prependToPath`. */
+let restorePath: () => void;
 
 /** A minimal project configuration: only local addons under `addons/*`. */
 const CONFIG = `${JSON.stringify(
@@ -181,8 +182,7 @@ function handleRequest(request: IncomingMessage, response: ServerResponse): void
   response.end('not found');
 }
 
-const FAKE_PM = `#!/usr/bin/env node
-const { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const FAKE_PM = `const { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 
 const args = process.argv.slice(2);
@@ -347,20 +347,13 @@ beforeAll(async () => {
   });
 
   const bin = join(TEMP, 'bin');
-  await mkdir(bin, { recursive: true });
-  await writeFile(join(bin, 'pnpm.cjs'), FAKE_PM);
-  await writeFile(
-    join(bin, 'pnpm'),
-    `#!/bin/sh\nexec node "$(dirname "$0")/pnpm.cjs" "$@"\n`,
-  );
-  chmodSync(join(bin, 'pnpm'), 0o755);
-
-  process.env.PATH = `${bin}:${INITIAL_PATH ?? ''}`;
+  writeFakeBinary(bin, 'pnpm', FAKE_PM);
+  restorePath = prependToPath(bin);
   process.env.FAKE_PM_LOG = FAKE_PM_LOG;
 });
 
 afterAll(async () => {
-  process.env.PATH = INITIAL_PATH;
+  restorePath();
   delete process.env.FAKE_PM_LOG;
   await new Promise<void>((done) => server.close(() => done()));
   await rm(TEMP, { recursive: true, force: true });

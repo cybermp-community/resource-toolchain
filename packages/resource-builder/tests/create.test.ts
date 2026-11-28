@@ -9,7 +9,6 @@
  * the moment it exists, and the project must resolve it as a local addon.
  */
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -22,7 +21,6 @@ import {
 } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,6 +29,7 @@ import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { resolveLocalAddons } from '../src/addons/local.js';
 import { ADDON_REALMS, createAddon } from '../src/commands/create.js';
 import { loadConfigSync } from '../src/config.js';
+import { prependToPath, writeFakeBinary } from './fixtures/fakeBinary.js';
 
 /** The type table `create` pins the community packages from. */
 const TYPES_JSON = fileURLToPath(new URL('../templates/types.json', import.meta.url));
@@ -45,30 +44,27 @@ const TSC = join(
   'tsc',
 );
 
-const INITIAL_PATH = process.env.PATH;
-
 let TEMP: string;
 let FAKE_PM_LOG: string;
+/** Puts `PATH` back the way it was; from `prependToPath`. */
+let restorePath: () => void;
 
-beforeAll(async () => {
+beforeAll(() => {
   TEMP = mkdtempSync(join(tmpdir(), 'cybermp-create-'));
   FAKE_PM_LOG = join(TEMP, 'pm.log');
   writeFileSync(FAKE_PM_LOG, '');
 
   const bin = join(TEMP, 'bin');
-  await mkdir(bin, { recursive: true });
   for (const pm of ['pnpm', 'npm', 'yarn', 'bun']) {
-    await writeFile(join(bin, `${pm}.cjs`), fakePackageManager(pm));
-    await writeFile(join(bin, pm), `#!/bin/sh\nexec node "$(dirname "$0")/${pm}.cjs" "$@"\n`);
-    chmodSync(join(bin, pm), 0o755);
+    writeFakeBinary(bin, pm, fakePackageManager(pm));
   }
 
-  process.env.PATH = `${bin}:${INITIAL_PATH ?? ''}`;
+  restorePath = prependToPath(bin);
   process.env.FAKE_PM_LOG = FAKE_PM_LOG;
 });
 
 afterAll(() => {
-  process.env.PATH = INITIAL_PATH;
+  restorePath();
   delete process.env.FAKE_PM_LOG;
   rmSync(TEMP, { recursive: true, force: true });
 });
@@ -473,8 +469,7 @@ it('names every realm it understands', () => {
 
 /** A package manager stand-in: records the call and otherwise exits 0. */
 function fakePackageManager(name: string): string {
-  return `#!/usr/bin/env node
-const { appendFileSync } = require('node:fs');
+  return `const { appendFileSync } = require('node:fs');
 
 const args = process.argv.slice(2);
 appendFileSync(process.env.FAKE_PM_LOG, '${name}\\t' + process.cwd() + '\\t' + args.join(' ') + '\\n');

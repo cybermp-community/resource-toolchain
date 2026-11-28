@@ -10,7 +10,6 @@
  * output, not what the real binary does.
  */
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -29,6 +28,7 @@ import AdmZip from 'adm-zip';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { downloadServer, VERSION_MARKER } from '../src/server/download.js';
 import { runServer } from '../src/server/run.js';
+import { writeFakeBinary } from './fixtures/fakeBinary.js';
 
 /** The release tag the fake server publishes. */
 const TAG = 'v4.0.5-beta.2';
@@ -45,7 +45,9 @@ const CHUNKED_TAG = 'v4.0.6';
 const SYMLINK_MODE = (0o120777 << 16) >>> 0;
 
 /** Stands in for the real server binary: echoes argv and the run mode. */
-const SERVER_SCRIPT = '#!/bin/sh\necho "args: $*"\necho "NODE_ENV=$NODE_ENV"\n';
+const SERVER_SCRIPT = `process.stdout.write('args: ' + process.argv.slice(2).join(' ') + '\\n');
+process.stdout.write('NODE_ENV=' + process.env.NODE_ENV + '\\n');
+`;
 
 let http: Server;
 let serverUrl: string;
@@ -211,7 +213,9 @@ describe('downloadServer', () => {
     expect(readFileSync(join(WORK, 'mp/linux', VERSION_MARKER), 'utf8').trim()).toBe(TAG);
   });
 
-  it('sets the executable bit on linux', async () => {
+  // Windows has no executable bit: `chmod` only toggles the read-only flag, so
+  // a mode assertion there would test nothing.
+  it.skipIf(process.platform === 'win32')('sets the executable bit on linux', async () => {
     const WORK2 = scratch('exec');
     await downloadServer({ workDir: WORK2, version: TAG, platforms: ['linux'], base: serverUrl });
     expect(statSync(join(WORK2, 'mp/linux/cybermp-server')).mode & 0o111).not.toBe(0);
@@ -336,39 +340,46 @@ describe('downloadServer', () => {
 });
 
 describe('runServer', () => {
-  it('passes -rdir and NODE_ENV to the server process', async () => {
-    const ROOT = scratch('project');
-    const RES = scratch('resources');
-    const WORK3 = scratch('run');
-    writeFiles(join(WORK3, 'mp/linux'), { 'cybermp-server': SERVER_SCRIPT });
-    chmodSync(join(WORK3, 'mp/linux/cybermp-server'), 0o755);
+  // `run` resolves the exact name a release ships for the platform, and the
+  // stand-in is a POSIX program: Windows cannot execute it, so the argument and
+  // environment forwarding can only be observed on a POSIX host.
+  it.skipIf(process.platform === 'win32')(
+    'passes -rdir and NODE_ENV to the server process',
+    async () => {
+      const ROOT = scratch('project');
+      const RES = scratch('resources');
+      const WORK3 = scratch('run');
+      writeFakeBinary(join(WORK3, 'mp/linux'), 'cybermp-server', SERVER_SCRIPT);
 
-    const out = await runServer({
-      root: ROOT,
-      workDir: WORK3,
-      resourcesDir: RES,
-      prod: true,
-      platform: 'linux',
-    });
-    expect(out).toContain('-rdir=' + RES);
-    expect(out).toContain('NODE_ENV=production');
-  });
+      const out = await runServer({
+        root: ROOT,
+        workDir: WORK3,
+        resourcesDir: RES,
+        prod: true,
+        platform: 'linux',
+      });
+      expect(out).toContain('-rdir=' + RES);
+      expect(out).toContain('NODE_ENV=production');
+    },
+  );
 
-  it('runs in development unless --prod is given', async () => {
-    const ROOT = scratch('project-dev');
-    const RES = scratch('resources-dev');
-    const WORK = scratch('run-dev');
-    writeFiles(join(WORK, 'mp/linux'), { 'cybermp-server': SERVER_SCRIPT });
-    chmodSync(join(WORK, 'mp/linux/cybermp-server'), 0o755);
+  it.skipIf(process.platform === 'win32')(
+    'runs in development unless --prod is given',
+    async () => {
+      const ROOT = scratch('project-dev');
+      const RES = scratch('resources-dev');
+      const WORK = scratch('run-dev');
+      writeFakeBinary(join(WORK, 'mp/linux'), 'cybermp-server', SERVER_SCRIPT);
 
-    const out = await runServer({
-      root: ROOT,
-      workDir: WORK,
-      resourcesDir: RES,
-      platform: 'linux',
-    });
-    expect(out).toContain('NODE_ENV=development');
-  });
+      const out = await runServer({
+        root: ROOT,
+        workDir: WORK,
+        resourcesDir: RES,
+        platform: 'linux',
+      });
+      expect(out).toContain('NODE_ENV=development');
+    },
+  );
 
   it('fails with a download hint when the binary is missing', async () => {
     const ROOT = scratch('project-empty');

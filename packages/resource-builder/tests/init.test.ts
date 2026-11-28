@@ -8,8 +8,15 @@
  * The end-to-end assertion is `cybermp check`: the scaffold must be a valid
  * project the moment it exists, not after a build has repaired `server.toml`.
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +24,7 @@ import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { checkProject } from '../src/check.js';
 import { initNextSteps, initPackageManager, initProject } from '../src/commands/init.js';
 import { renderTemplate } from '../src/scaffold/render.js';
+import { prependToPath, writeFakeBinary } from './fixtures/fakeBinary.js';
 
 /** The type table `init` pins the community packages from. */
 const TYPES_JSON = fileURLToPath(new URL('../templates/types.json', import.meta.url));
@@ -29,30 +37,27 @@ const PM_VERSIONS: Record<string, string> = {
   bun: '1.2.22',
 };
 
-const INITIAL_PATH = process.env.PATH;
-
 let TEMP: string;
 let FAKE_PM_LOG: string;
+/** Puts `PATH` back the way it was; from `prependToPath`. */
+let restorePath: () => void;
 
-beforeAll(async () => {
+beforeAll(() => {
   TEMP = mkdtempSync(join(tmpdir(), 'cybermp-init-'));
   FAKE_PM_LOG = join(TEMP, 'pm.log');
   writeFileSync(FAKE_PM_LOG, '');
 
   const bin = join(TEMP, 'bin');
-  await mkdir(bin, { recursive: true });
   for (const [pm, version] of Object.entries(PM_VERSIONS)) {
-    await writeFile(join(bin, `${pm}.cjs`), fakePackageManager(pm, version));
-    await writeFile(join(bin, pm), `#!/bin/sh\nexec node "$(dirname "$0")/${pm}.cjs" "$@"\n`);
-    chmodSync(join(bin, pm), 0o755);
+    writeFakeBinary(bin, pm, fakePackageManager(pm, version));
   }
 
-  process.env.PATH = `${bin}:${INITIAL_PATH ?? ''}`;
+  restorePath = prependToPath(bin);
   process.env.FAKE_PM_LOG = FAKE_PM_LOG;
 });
 
 afterAll(() => {
-  process.env.PATH = INITIAL_PATH;
+  restorePath();
   delete process.env.FAKE_PM_LOG;
   rmSync(TEMP, { recursive: true, force: true });
 });
@@ -369,8 +374,7 @@ it('refuses a template token it has no value for', async () => {
  * version it pretends to be, and otherwise exits 0 without installing anything.
  */
 function fakePackageManager(name: string, version: string): string {
-  return `#!/usr/bin/env node
-const { appendFileSync } = require('node:fs');
+  return `const { appendFileSync } = require('node:fs');
 
 const args = process.argv.slice(2);
 appendFileSync(process.env.FAKE_PM_LOG, '${name}\\t' + process.cwd() + '\\t' + args.join(' ') + '\\n');

@@ -366,6 +366,12 @@ function runCompiler(compiler: string, args: string[], timeoutMs: number): Promi
   return new Promise((resolve) => {
     const child = spawn(compiler, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
+      // A `.cmd`/`.bat` target is a batch file, not an executable: Windows can
+      // only run it through the command interpreter and `spawn` refuses it
+      // outright (`EFTYPE`). The real compiler is a binary and is spawned
+      // directly, so its process group and the timeout's tree kill are
+      // unchanged; the argument array is still passed as an array either way.
+      shell: isBatchFile(compiler),
       // Its own process group, so a timeout kills whatever the compiler started.
       detached: process.platform !== 'win32',
     });
@@ -431,6 +437,16 @@ function runCompiler(compiler: string, args: string[], timeoutMs: number): Promi
       finish(code ?? -1);
     });
   });
+}
+
+/**
+ * True for a Windows batch wrapper (`.cmd`/`.bat`). Windows has no shebang and
+ * `CreateProcess` will not start a batch file itself, so it must go through
+ * `cmd.exe`; a real `.exe` compiler must not, or it would gain a shell in its
+ * process tree.
+ */
+function isBatchFile(file: string): boolean {
+  return process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(file);
 }
 
 /** True while the compiler — on POSIX, its whole process group — still exists. */

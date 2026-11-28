@@ -1,5 +1,4 @@
 import {
-  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -16,6 +15,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import type { ResolvedAddon } from '../src/addons/types.js';
 import { buildLocalAddon } from '../src/build/local.js';
 import type { ProjectConfig } from '../src/config.js';
+import { prependToPath, writeFakeBinary } from './fixtures/fakeBinary.js';
 
 const BUILD_DIR = realpathSync(fileURLToPath(new URL('./fixtures/project-build', import.meta.url)));
 
@@ -151,19 +151,22 @@ it('runs scripts.build through the package manager the app declares', async () =
   const bin = join(ROOT, 'bin');
   mkdirSync(bin, { recursive: true });
   const log = join(ROOT, 'pm.log');
-  const shim = join(bin, 'pnpm');
-  writeFileSync(
-    shim,
-    `#!/bin/sh\necho "$@" >> "${log}"\nmkdir -p dist\necho '<!doctype html><title>pnpm</title>' > dist/index.html\n`,
+  writeFakeBinary(
+    bin,
+    'pnpm',
+    `const { appendFileSync, mkdirSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+appendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(' ') + '\\n');
+mkdirSync('dist', { recursive: true });
+writeFileSync(join('dist', 'index.html'), '<!doctype html><title>pnpm</title>\\n');
+`,
   );
-  chmodSync(shim, 0o755);
 
-  const previousPath = process.env.PATH;
-  process.env.PATH = `${bin}:${previousPath ?? ''}`;
+  const restorePath = prependToPath(bin);
   try {
     await buildLocalAddon(sourceAddon(join(ROOT, 'addons'), 'pnpmbrowser'), OUT, config());
   } finally {
-    process.env.PATH = previousPath;
+    restorePath();
   }
 
   expect(readFileSync(join(OUT, 'pnpmbrowser/browser/index.html'), 'utf8')).toContain('pnpm');
@@ -175,14 +178,20 @@ it('kills a browser build command that exceeds its timeout', async () => {
     .rejects.toThrowError(/addon `[^`]*slow`\) timed out after 200 ms/);
 }, 15_000);
 
-it('does not settle a timed-out build while its process tree still runs', async () => {
-  const addon = copiedAddon('stubborn');
+// Windows has no process groups: killing the shell leaves the grandchildren it
+// started alive, so "the tree is gone" is a POSIX-only assertion.
+it.skipIf(process.platform === 'win32')(
+  'does not settle a timed-out build while its process tree still runs',
+  async () => {
+    const addon = copiedAddon('stubborn');
 
-  await expect(buildLocalAddon(addon, OUT, config())).rejects.toThrowError(
-    /timed out after 500 ms/,
-  );
+    await expect(buildLocalAddon(addon, OUT, config())).rejects.toThrowError(
+      /timed out after 500 ms/,
+    );
 
-  const pid = Number(readFileSync(join(addon.dir, 'browser/grandchild.pid'), 'utf8').trim());
-  expect(Number.isInteger(pid)).toBe(true);
-  expect(() => process.kill(pid, 0)).toThrow();
-}, 15_000);
+    const pid = Number(readFileSync(join(addon.dir, 'browser/grandchild.pid'), 'utf8').trim());
+    expect(Number.isInteger(pid)).toBe(true);
+    expect(() => process.kill(pid, 0)).toThrow();
+  },
+  15_000,
+);

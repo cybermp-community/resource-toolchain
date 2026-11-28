@@ -1,6 +1,9 @@
-#!/usr/bin/env node
 /**
  * Stand-in for `redscript-cli` in the redscripts tests.
+ *
+ * It is written as CommonJS so the tests can hand its source to
+ * `writeFakeBinary` (see `tests/fixtures/fakeBinary.ts`), which installs it as
+ * `<name>.cjs` behind an executable launcher for the host platform.
  *
  * The behaviour is chosen from the script's own file name, so one committed
  * fixture covers all three cases the tests need without a real compiler or a
@@ -18,8 +21,8 @@
  * anything else, so a wrong argument order fails the test instead of passing
  * silently.
  */
-import { writeFileSync } from 'node:fs';
-import { basename } from 'node:path';
+const { writeFileSync } = require('node:fs');
+const { basename } = require('node:path');
 
 const name = basename(process.argv[1] ?? '');
 const mode = ['garbage', 'fail', 'hang', 'noisy'].find((candidate) =>

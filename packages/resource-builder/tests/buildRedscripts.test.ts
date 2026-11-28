@@ -1,6 +1,4 @@
 import {
-  chmodSync,
-  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -16,6 +14,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { buildProject } from '../src/build/index.js';
 import { checkProject } from '../src/check.js';
 import { readResourceList } from '../src/serverToml.js';
+import { writeFakeBinary } from './fixtures/fakeBinary.js';
 
 /**
  * The build pipeline's redscripts stage, end to end.
@@ -23,11 +22,14 @@ import { readResourceList } from '../src/serverToml.js';
  * Every project is written into a fresh scratch directory: the build writes
  * `resources/`, `.cybermp/` and `server.toml`, so a committed fixture would be
  * mutated by the suite. The compiler is the committed fake script
- * (`fixtures/fake-redscript-cli.mjs`, copied under a neutral name and made
- * executable) selected through `CYBERMP_REDSCRIPT_COMPILER`, so nothing here
- * touches the network.
+ * (`fixtures/fake-redscript-cli.cjs`, installed behind a platform launcher)
+ * selected through `CYBERMP_REDSCRIPT_COMPILER`, so nothing here touches the
+ * network.
  */
-const FAKE_CLI = fileURLToPath(new URL('./fixtures/fake-redscript-cli.mjs', import.meta.url));
+const FAKE_CLI = readFileSync(
+  fileURLToPath(new URL('./fixtures/fake-redscript-cli.cjs', import.meta.url)),
+  'utf8',
+);
 
 /** The pinned platform, named explicitly so the tests never depend on the host. */
 const PLATFORM = 'linux';
@@ -86,15 +88,16 @@ function writeCoreBaseline(root: string): string {
 }
 
 /**
- * Point `CYBERMP_REDSCRIPT_COMPILER` at an executable copy of the fake. The
- * copy's name selects the fake's behaviour (`ok`, `fail`, …), the same way the
- * lower-level redscripts tests do it.
+ * Point `CYBERMP_REDSCRIPT_COMPILER` at the installed fake. The launcher's name
+ * selects the fake's behaviour (`ok`, `fail`, …), the same way the lower-level
+ * redscripts tests do it.
  */
 function useFakeCompiler(root: string, mode: 'ok' | 'fail' = 'ok'): void {
-  const path = join(root, `redscript-cli-${mode}.mjs`);
-  copyFileSync(FAKE_CLI, path);
-  chmodSync(path, 0o755);
-  process.env.CYBERMP_REDSCRIPT_COMPILER = path;
+  process.env.CYBERMP_REDSCRIPT_COMPILER = writeFakeBinary(
+    root,
+    `redscript-cli-${mode}`,
+    FAKE_CLI,
+  );
 }
 
 /** A project with one `.reds` addon and the core baseline in place. */
