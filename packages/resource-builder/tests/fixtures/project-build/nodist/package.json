@@ -1,0 +1,13 @@
+{
+  "name": "@cybermp-fixtures/nodist",
+  "version": "1.0.0",
+  "private": true,
+  "cybermp": {
+    "resource": "nodist",
+    "build": {
+      "browser": {
+        "build": "node -e \"process.exit(0)\""
+      }
+    }
+  }
+}

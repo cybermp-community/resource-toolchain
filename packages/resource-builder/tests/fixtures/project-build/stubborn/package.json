@@ -1,0 +1,14 @@
+{
+  "name": "@cybermp-fixtures/stubborn",
+  "version": "1.0.0",
+  "private": true,
+  "cybermp": {
+    "resource": "stubborn",
+    "build": {
+      "browser": {
+        "build": "node run.js",
+        "timeout": 500
+      }
+    }
+  }
+}

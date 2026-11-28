@@ -1,0 +1,3 @@
+client_script = "./client.js"
+cef_url = "./browser/index.html"
+file = "./browser/**/*"

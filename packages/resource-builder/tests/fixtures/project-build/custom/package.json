@@ -1,0 +1,16 @@
+{
+  "name": "@cybermp-fixtures/custom",
+  "version": "1.0.0",
+  "private": true,
+  "cybermp": {
+    "resource": "custom",
+    "build": {
+      "server": {
+        "entry": "src/main.ts"
+      },
+      "define": {
+        "CUSTOM_BUILD": "\"custom\""
+      }
+    }
+  }
+}
