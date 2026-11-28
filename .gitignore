@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+*.tsbuildinfo
+
+# Test output
+coverage/
+
+# Local toolchain state
+.cybermp/
+tmp/
+
+# Logs and editor noise
+*.log
+.DS_Store
+.idea/
+.vscode/
