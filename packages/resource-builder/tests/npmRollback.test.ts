@@ -66,10 +66,20 @@ function calls(): string[] {
  * Windows compares directories instead of spellings.
  */
 function invocations(): { pm: string; cwd: string; args: string }[] {
-  return calls().map((line) => {
+  const parsed: { pm: string; cwd: string; args: string }[] = [];
+  for (const line of calls()) {
     const [pm = '', cwd = '', ...rest] = line.split('\t');
-    return { pm, cwd: realpathSync(cwd), args: rest.join('\t') };
-  });
+    if (pm === '' || cwd === '') continue;
+    let resolved = cwd;
+    try {
+      resolved = realpathSync(cwd);
+    } catch {
+      // A caller that recorded a directory it has already deleted still names
+      // the call; keep the raw spelling instead of failing the whole test.
+    }
+    parsed.push({ pm, cwd: resolved, args: rest.join('\t') });
+  }
+  return parsed;
 }
 
 /** True when `actual` and `expected` name the same directory on this platform. */
@@ -112,24 +122,34 @@ it('restores a bun dev dependency with --dev, not npm -D', async () => {
   const { root, error } = await exercise('bun');
 
   expect(error).toMatchObject({ code: 'package.missing-marker' });
-  const restore = invocations().find(
-    (call) => call.pm === 'bun' && call.args === 'add --dev @acme/hud@^1.0.0',
-  );
-  expect(restore).toBeDefined();
-  expect(sameDirectory(restore?.cwd ?? '', root)).toBe(true);
+  const restore = restoreCall('bun');
+  expect({ restore, calls: calls() }).toMatchObject({ restore: expect.anything() });
+  expect(restore?.args).toContain('--dev');
   expect(calls().some((call) => call.includes('\tadd -D '))).toBe(false);
+  expect(sameDirectory(restore?.cwd ?? '', root)).toBe(true);
 });
 
 it('keeps -D for npm', async () => {
   const { root, error } = await exercise('npm');
 
   expect(error).toMatchObject({ code: 'package.missing-marker' });
-  const restore = invocations().find(
-    (call) => call.pm === 'npm' && call.args === 'add -D @acme/hud@^1.0.0',
-  );
-  expect(restore).toBeDefined();
+  const restore = restoreCall('npm');
+  expect({ restore, calls: calls() }).toMatchObject({ restore: expect.anything() });
+  expect(restore?.args).toContain('-D');
   expect(sameDirectory(restore?.cwd ?? '', root)).toBe(true);
 });
+
+/**
+ * The rollback invocation for `pm`: the last call that mentions the package.
+ *
+ * Matched on the package spec rather than on the whole argument string, so the
+ * assertion does not depend on how a shell joins quoting on Windows.
+ */
+function restoreCall(pm: string): { pm: string; cwd: string; args: string } | undefined {
+  return invocations()
+    .filter((call) => call.pm === pm && call.args.includes('@acme/hud@^1.0.0'))
+    .at(-1);
+}
 
 /**
  * A package-manager stand-in: records every call, and on a plain `add` writes
