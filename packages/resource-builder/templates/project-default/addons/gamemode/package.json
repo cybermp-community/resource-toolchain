@@ -1,0 +1,22 @@
+{
+  "name": "@__PROJECT_NAME__/gamemode",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Example CyberMP addon: client and server scripts with a Vue browser page.",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p client && tsc -p server"
+  },
+  "cybermp": {
+    "resource": "gamemode",
+    "build": {
+      "client": { "entry": "client/src/index.ts" },
+      "server": { "entry": "server/src/index.ts" },
+      "browser": { "dist": "dist" }
+    }
+  },
+  "devDependencies": {
+    "__CLIENT_TYPES_PACKAGE__": "^__CLIENT_TYPES_VERSION__",
+    "__SERVER_TYPES_PACKAGE__": "^__SERVER_TYPES_VERSION__"
+  }
+}

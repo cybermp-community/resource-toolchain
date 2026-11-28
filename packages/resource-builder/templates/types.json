@@ -1,0 +1,15 @@
+{
+  "community": {
+    "client-types": "2.6.1",
+    "server-types": "1.2.3",
+    "browser-types": "1.0.8"
+  },
+  "official": {
+    "client-types": "2.7.1",
+    "server-types": "3.2.8",
+    "browser-types": "2.0.1"
+  },
+  "blocked": {
+    "client-types": "TS2578 in dist/precomputed/voice-chat.ts up to 2.6.1"
+  }
+}
