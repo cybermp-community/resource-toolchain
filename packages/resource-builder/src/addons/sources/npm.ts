@@ -358,13 +358,17 @@ function errorMessage(error: unknown): string {
 }
 
 /**
- * Escape one argument for a `cmd.exe` command line.
+ * Quote one argument for a `cmd.exe` command line.
  *
- * `^` is cmd's escape character, so prefixing every metacharacter with it makes
- * the shell pass the character through unchanged (`@acme/hud@^1.0.0` stays
- * intact). `%` is expanded before `^` is processed and cannot be protected this
- * way — the spec parser rejects it instead of relying on this function.
+ * Quoting, not caret-escaping: a caret survives `cmd.exe` but is consumed again
+ * by the batch layer — `npm.cmd` ends with `node ... %*`, and `%*` re-expands
+ * the raw line — so `@acme/hud@^^1.0.0` still arrives as `@acme/hud@1.0.0`.
+ * Inside double quotes `cmd` leaves the caret alone, which is why `npm i
+ * "pkg@^1"` works on Windows. `%` still expands inside quotes, so the spec
+ * parser refuses a range containing it instead of relying on this function.
  */
 function quoteForCmd(argument: string): string {
-  return argument.replace(/([()^"<>&|\s])/g, '^$1');
+  if (argument === '') return '""';
+  if (!/[\s&|<>^()"%]/.test(argument)) return argument;
+  return `"${argument.replace(/"/g, '""')}"`;
 }
