@@ -26,13 +26,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # The version must equal `packageManager` in the root package.json:
-      # pnpm/action-setup@v4 aborts with "Multiple versions of pnpm specified"
-      # when the two disagree, and the repository pins pnpm@12.15.0.
+      # No `version`: pnpm/action-setup@v4 reads `packageManager` from the root
+      # package.json (pnpm@12.15.0). Passing a version here as well aborts the
+      # step with "Multiple versions of pnpm specified".
       - name: Install pnpm
         uses: pnpm/action-setup@v4
-        with:
-          version: 12
 
       - name: Set up Node.js
         uses: actions/setup-node@v4

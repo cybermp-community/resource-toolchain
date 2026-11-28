@@ -38,11 +38,9 @@ jobs:
           # full history so the tag lands on the release commit.
           fetch-depth: 0
 
-      # Must match `packageManager` in the root package.json (see ci.yml).
+      # No `version`: the action reads `packageManager` (see ci.yml).
       - name: Install pnpm
         uses: pnpm/action-setup@v4
-        with:
-          version: 12
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
