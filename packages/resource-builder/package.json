@@ -1,0 +1,59 @@
+{
+  "name": "@cybermp-community/resource-builder",
+  "version": "0.0.0",
+  "description": "Build tool for CyberMP projects: project config, addon resolution, server.toml, redscripts and the `cybermp` CLI.",
+  "keywords": [
+    "cybermp",
+    "cyberpunk-2077",
+    "redscripts",
+    "build-tool"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json",
+    "./schema/*": "./schema/*",
+    "./tsconfig.base.json": "./tsconfig.base.json"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "cybermp": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "schema",
+    "templates",
+    "tsconfig.base.json",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsdown",
+    "prepublishOnly": "pnpm build && pnpm test",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "tsdown": "^0.23.7",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "@cybermp-community/addon": "workspace:^",
+    "adm-zip": "^0.6.1",
+    "esbuild": "^0.28.2",
+    "smol-toml": "^1.9.1",
+    "tar": "^7.5.24"
+  }
+}

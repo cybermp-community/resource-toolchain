@@ -1,0 +1,8 @@
+{
+  "name": "cybermp-fixture-project-cycle",
+  "version": "0.0.0",
+  "private": true,
+  "dependencies": {
+    "@cybermp-fixtures/alpha": "1.0.0"
+  }
+}

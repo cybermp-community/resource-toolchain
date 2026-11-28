@@ -1,0 +1,9 @@
+{
+  "name": "cybermp-fixture-project-npm",
+  "version": "0.0.0",
+  "private": true,
+  "dependencies": {
+    "@cybermp-fixtures/hud": "1.0.0",
+    "@cybermp-fixtures/plain-lib": "1.0.0"
+  }
+}
