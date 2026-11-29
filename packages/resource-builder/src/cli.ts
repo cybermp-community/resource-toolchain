@@ -17,7 +17,8 @@
  * - `check` prints every issue on stderr as `<level> <code> <path>: <message>`
  *   and its one-line summary on stdout, so stderr stays pure diagnostics;
  * - exit `0` success (check: no errors), `1` validation or build failure,
- *   `2` usage error.
+ *   `2` usage error, `130` a prompt was cancelled with Ctrl+C (nothing was
+ *   written).
  */
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -35,6 +36,13 @@ import {
 import { ADDON_REALMS, type AddonRealm, createAddon } from './commands/create.js';
 import { initNextSteps, initProject } from './commands/init.js';
 import { BuilderError } from './errors.js';
+import {
+  createInquirerPrompter,
+  isPromptCancel,
+  resolveCreateAnswers,
+  resolveInitAnswers,
+  type CreateAnswers,
+} from './prompts.js';
 import { BROWSER_FLAVORS, type BrowserFlavor } from './scaffold/browser.js';
 import { TYPES_MODES, type TypesMode } from './scaffold/types.js';
 import { loadConfig } from './config.js';
@@ -53,6 +61,8 @@ const EXIT_OK = 0;
 const EXIT_INVALID = 1;
 /** Bad invocation: unknown command, unknown option, surplus argument. */
 const EXIT_USAGE = 2;
+/** The prompt was cancelled with Ctrl+C before anything was written. */
+const EXIT_INTERRUPTED = 130;
 
 const USAGE = `cybermp: scaffold, build and check a CyberMP project
 
@@ -112,6 +122,10 @@ Options:
   --browser=<flavor>   Browser page flavor (init, create): html, react, vue or
                        svelte. Implies the browser realm; default html.
   --force              Scaffold into a non-empty directory (init).
+  --yes                Accept every default without prompting; accepted by
+                       every command.
+  --no-input           Never prompt; a missing required value is a usage error.
+                       Accepted by every command.
   --filter=<resource>  Build only the named resource.
   --no-browser         Leave the browser realm out (init), or skip the browser
                        (CEF) build of local addons (build).
@@ -134,6 +148,7 @@ Exit codes:
   0  success (check: no errors)
   1  validation or build failure
   2  usage error
+  130 prompt cancelled with Ctrl+C (nothing was written)
 `;
 
 /** Parsed flags; `parseArgs` guarantees the shape of each entry. */
@@ -147,6 +162,10 @@ interface Flags {
   shared?: boolean;
   browser?: string;
   force?: boolean;
+  /** Accept every default without prompting. */
+  yes?: boolean;
+  /** Never prompt; a missing required value is a usage error. */
+  'no-input'?: boolean;
   filter?: string;
   'no-browser'?: boolean;
   'no-redscripts'?: boolean;
@@ -164,6 +183,9 @@ interface Flags {
   latest?: boolean;
   prod?: boolean;
 }
+
+/** Flags every command accepts, whatever its own option set says. */
+const GLOBAL_FLAGS: ReadonlySet<keyof Flags> = new Set(['yes', 'no-input']);
 
 /** Flags each command understands; anything else is a usage error. */
 const COMMAND_FLAGS: Record<string, ReadonlySet<keyof Flags>> = {
@@ -214,7 +236,7 @@ async function main(): Promise<void> {
   }
 
   const misplaced = (Object.keys(flags) as (keyof Flags)[]).find(
-    (flag) => !allowed.has(flag),
+    (flag) => !allowed.has(flag) && !GLOBAL_FLAGS.has(flag),
   );
   if (misplaced !== undefined) {
     usageError(`\`${command}\` does not take \`--${misplaced}\``);
@@ -294,16 +316,26 @@ async function runInit(args: string[], flags: Flags): Promise<void> {
     return;
   }
 
-  const report = await initProject({
-    dir: dir ?? '.',
-    template: flags.template,
-    pm: flags.pm,
-    install: flags['no-install'] !== true,
-    lint: flags['no-lint'] !== true,
-    types: typesMode(flags),
-    browser: flags['no-browser'] === true ? false : browserFlavor(flags),
-    force: flags.force === true,
-  });
+  // Every value a flag supplied is kept; the resolver asks for the rest only
+  // when both standard streams are terminals and neither --yes nor --no-input
+  // is set. `--no-browser` beats a flavor, as it always has.
+  const answers = await resolveInitAnswers(
+    {
+      dir: dir ?? '.',
+      template: flags.template,
+      pm: packageManager(flags),
+      install: flags['no-install'] === true ? false : undefined,
+      lint: flags['no-lint'] === true ? false : undefined,
+      types: typesMode(flags),
+      browser: flags['no-browser'] === true ? false : browserFlavor(flags),
+      force: flags.force === true,
+      yes: flags.yes === true,
+      noInput: flags['no-input'] === true,
+    },
+    createInquirerPrompter(),
+  );
+
+  const report = await initProject(answers);
   process.stdout.write(initNextSteps(report));
 }
 
@@ -315,6 +347,7 @@ async function runInit(args: string[], flags: Flags): Promise<void> {
  * project), so the CLI maps its verdict instead of duplicating it.
  */
 const CREATE_USAGE_CODES: ReadonlySet<string> = new Set([
+  'create.bad-name',
   'create.reserved-name',
   'create.duplicate-name',
 ]);
@@ -323,8 +356,10 @@ const CREATE_USAGE_CODES: ReadonlySet<string> = new Set([
  * `create addon` — scaffold a local addon inside the project.
  *
  * The name is screened here as well as in {@link createAddon}, so a typo is a
- * usage error (exit 2) with the usage block rather than a project failure. The
- * realm list is only syntax-validated: `createAddon` owns the scaffold.
+ * usage error (exit 2) with the usage block rather than a project failure. A
+ * missing name is a usage error too unless a terminal is available, where the
+ * prompt asks for it. The realm list is only syntax-validated: `createAddon`
+ * owns the scaffold.
  */
 async function runCreate(args: string[], flags: Flags): Promise<void> {
   const [kind, name, dir, ...surplus] = args;
@@ -336,15 +371,11 @@ async function runCreate(args: string[], flags: Flags): Promise<void> {
     usageError(`\`create\` cannot create \`${kind}\`; only \`addon\` is supported`);
     return;
   }
-  if (name === undefined) {
-    usageError('`create addon` needs a name');
-    return;
-  }
   if (surplus.length > 0) {
     usageError('`create addon` takes a name and at most one directory');
     return;
   }
-  if (!RESOURCE_NAME_PATTERN.test(name)) {
+  if (name !== undefined && !RESOURCE_NAME_PATTERN.test(name)) {
     usageError(
       `\`${name}\` is not an addon name: use lowercase letters, digits, \`_\` and \`-\`, ` +
         'starting with a letter or digit',
@@ -355,18 +386,39 @@ async function runCreate(args: string[], flags: Flags): Promise<void> {
   const realms = flags.realms === undefined ? undefined : parseRealms(flags.realms);
   if (flags.realms !== undefined && realms === undefined) return;
 
+  // The name has no default: an interactive run asks for it, while --yes or a
+  // non-TTY run reports it as the usage error it is. Everything else resolves
+  // from the flags or its default.
+  let answers: CreateAnswers;
+  try {
+    answers = await resolveCreateAnswers(
+      {
+        dir: resolve(dir ?? process.cwd()),
+        name,
+        realms,
+        shared: flags.shared === true,
+        browser: browserFlavor(flags),
+        install: flags['no-install'] === true ? false : undefined,
+        types: typesMode(flags),
+        pm: packageManager(flags),
+        yes: flags.yes === true,
+        noInput: flags['no-input'] === true,
+      },
+      createInquirerPrompter(),
+    );
+  } catch (error) {
+    // A missing, reserved or already-used name is a bad invocation: exit 2 with
+    // the usage block, and nothing was written.
+    if (error instanceof BuilderError && CREATE_USAGE_CODES.has(error.code)) {
+      usageError(error.message);
+      return;
+    }
+    throw error;
+  }
+
   let addonDir: string;
   try {
-    addonDir = await createAddon({
-      name,
-      dir: resolve(dir ?? process.cwd()),
-      realms,
-      shared: flags.shared === true,
-      browser: browserFlavor(flags),
-      install: flags['no-install'] !== true,
-      types: typesMode(flags),
-      pm: packageManager(flags),
-    });
+    addonDir = await createAddon(answers);
   } catch (error) {
     // A reserved or already-used name is a bad invocation: exit 2 with the
     // usage block, and nothing was written.
@@ -376,7 +428,7 @@ async function runCreate(args: string[], flags: Flags): Promise<void> {
     }
     throw error;
   }
-  process.stdout.write(`created addon ${name} in ${addonDir}\n`);
+  process.stdout.write(`created addon ${answers.name} in ${addonDir}\n`);
 }
 
 /** `add` — install one addon and print what was added. */
@@ -686,6 +738,8 @@ function readOptions(argv: string[]): { flags: Flags; positionals: string[] } | 
         shared: { type: 'boolean' },
         browser: { type: 'string' },
         force: { type: 'boolean' },
+        yes: { type: 'boolean' },
+        'no-input': { type: 'boolean' },
         filter: { type: 'string' },
         'no-browser': { type: 'boolean' },
         'no-redscripts': { type: 'boolean' },
@@ -719,9 +773,15 @@ function usageError(message: string): void {
 try {
   await main();
 } catch (error) {
-  // A bug or an unreadable environment, not a verdict on the project: say so
-  // and fail, never exit 0 on an internal error.
-  const detail = error instanceof Error ? error.message : String(error);
-  process.stderr.write(`cybermp: ${detail}\n`);
-  process.exitCode = EXIT_INVALID;
+  // Ctrl+C at a prompt is not a failure to report: the scaffold never started,
+  // so exit 130 silently and leave the target exactly as it was.
+  if (isPromptCancel(error)) {
+    process.exitCode = EXIT_INTERRUPTED;
+  } else {
+    // A bug or an unreadable environment, not a verdict on the project: say so
+    // and fail, never exit 0 on an internal error.
+    const detail = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`cybermp: ${detail}\n`);
+    process.exitCode = EXIT_INVALID;
+  }
 }

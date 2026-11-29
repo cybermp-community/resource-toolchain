@@ -60,6 +60,7 @@
   },
   "dependencies": {
     "@cybermp-community/addon": "workspace:^",
+    "@inquirer/prompts": "^8.8.1",
     "adm-zip": "^0.6.1",
     "esbuild": "^0.28.2",
     "smol-toml": "^1.9.1",

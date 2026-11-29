@@ -12,6 +12,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -24,6 +25,10 @@ import { ensureProjectRealmPackages } from './fixtures/realmLayout.js';
 
 const CLI = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const PROJECT_BASIC = fileURLToPath(new URL('./fixtures/project-basic', import.meta.url));
+/** Preload that fakes a terminal and makes every inquirer prompt cancel. */
+const CANCEL_LOADER = fileURLToPath(
+  new URL('./fixtures/promptCancelLoader.mjs', import.meta.url),
+);
 
 const created: string[] = [];
 
@@ -270,6 +275,61 @@ it('wires --browser and --no-browser through init', () => {
   ).not.toContain('cef_url');
 });
 
+describe('cybermp prompts', () => {
+  it('accepts --yes and --no-input on a command that never prompts', () => {
+    const dir = tempProject('global-flags');
+    const r = run(['list', '--yes', '--no-input', dir]);
+
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('no addons installed');
+  });
+
+  it('exits 2 and writes nothing for a missing addon name without a terminal', () => {
+    const dir = tempProject('create-no-name');
+    const r = run(['create', 'addon', '--no-install'], dir);
+
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('create.bad-name');
+    expect(r.stderr).toContain('Usage:');
+    expect(readdirSync(join(dir, 'addons'))).toEqual([]);
+  });
+
+  it('--no-input does not invent the missing addon name', () => {
+    const dir = tempProject('create-no-input');
+    const r = run(['create', 'addon', '--no-install', '--no-input'], dir);
+
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('needs a name');
+    expect(readdirSync(join(dir, 'addons'))).toEqual([]);
+  });
+
+  it('--yes accepts the defaults but still requires the addon name', () => {
+    const dir = tempProject('create-yes');
+    const r = run(['create', 'addon', '--no-install', '--yes'], dir);
+
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('create.bad-name');
+    expect(readdirSync(join(dir, 'addons'))).toEqual([]);
+  });
+
+  it('exits 130 and writes nothing when a prompt is cancelled', () => {
+    const target = realpathSync(mkdtempSync(join(tmpdir(), 'cybermp-cli-cancel-')));
+    created.push(target);
+
+    const r = spawnSync(
+      'node',
+      // `--no-deprecation`: `module.register` is deprecated on newer Node, and
+      // its warning would otherwise be the only thing on the empty stderr.
+      ['--no-deprecation', '--import', CANCEL_LOADER, CLI, 'init', 'cancelled', '--no-install'],
+      { cwd: target, encoding: 'utf8' },
+    );
+
+    expect(r.status).toBe(130);
+    expect(r.stderr).toBe('');
+    expect(existsSync(join(target, 'cancelled'))).toBe(false);
+  });
+});
+
 describe('cybermp usage errors', () => {
   it('exits 2 and prints usage when no command is given', () => {
     const r = run([]);
@@ -300,5 +360,7 @@ describe('cybermp usage errors', () => {
     expect(r.stdout).toContain('Usage:');
     expect(r.stdout).toContain('build [dir]');
     expect(r.stdout).toContain('--browser=<html|react|vue|svelte>');
+    expect(r.stdout).toContain('--yes');
+    expect(r.stdout).toContain('--no-input');
   });
 });

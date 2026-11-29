@@ -70,6 +70,45 @@ const TEMPLATE_NAME = /^[a-z][a-z0-9-]*$/;
 /** A project name doubles as an npm package name (scoped addon names derive from it). */
 const PROJECT_NAME = /^[a-z0-9][a-z0-9._-]*$/;
 
+/** Why `name` cannot be a project name, or `undefined` when it can. */
+export function projectNameProblem(name: string): string | undefined {
+  if (PROJECT_NAME.test(name)) return undefined;
+  return (
+    `\`${name}\` cannot be a project name: use lowercase letters, digits, \`.\`, \`_\` and ` +
+    '`-`, starting with a letter or digit'
+  );
+}
+
+/**
+ * `name` when it can be a project name; otherwise `init.bad-name`.
+ *
+ * A prompted name is validated as it is typed and again here, so a resolver
+ * that never saw the prompt (or a caller passing `name` directly) cannot write
+ * a scaffold whose package names are invalid.
+ */
+export function assertProjectName(name: string): string {
+  const problem = projectNameProblem(name);
+  if (problem !== undefined) throw new BuilderError('init.bad-name', problem);
+  return name;
+}
+
+/**
+ * The default project name for `dir`: its basename, lowercased and stripped to
+ * the characters a package name accepts.
+ *
+ * `My Project!` becomes `my-project`; a directory with nothing usable left
+ * falls back to {@link DEFAULT_PROJECT_NAME}. The prompt offers this as its
+ * default, and a non-interactive run uses it directly.
+ */
+export function defaultProjectName(dir: string): string {
+  const name = basename(resolve(dir))
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^[^a-z0-9]+/, '')
+    .replace(/[^a-z0-9]+$/, '');
+  return name === '' ? DEFAULT_PROJECT_NAME : name;
+}
+
 /** The browser realm `init` materializes when `--browser` names none. */
 const DEFAULT_BROWSER_FLAVOR: BrowserFlavor = 'html';
 
@@ -80,6 +119,11 @@ const GAMEMODE_BROWSER_DIR = 'addons/gamemode/browser';
 export interface InitOptions {
   /** Project directory to create or fill; `.` is the current directory. */
   dir: string;
+  /**
+   * Package name to write, overriding the directory basename. The interactive
+   * prompt fills it; without it the directory's own (validated) name is used.
+   */
+  name?: string;
   /** Template directory name inside the package; defaults to `project-default`. */
   template?: string;
   /** Package manager override, as passed to `--pm`. */
@@ -121,7 +165,7 @@ export interface InitReport {
  */
 export async function initProject(options: InitOptions): Promise<InitReport> {
   const target = resolve(options.dir);
-  const name = projectName(target);
+  const name = options.name === undefined ? projectName(target) : assertProjectName(options.name);
   const lint = options.lint !== false;
   const installed = options.install !== false;
 
@@ -211,12 +255,7 @@ export function initNextSteps(report: InitReport): string {
 function projectName(target: string): string {
   const name = basename(target);
   if (name === '' || name === '.') return DEFAULT_PROJECT_NAME;
-  if (PROJECT_NAME.test(name)) return name;
-  throw new BuilderError(
-    'init.bad-name',
-    `\`${name}\` cannot be a project name: use lowercase letters, digits, \`.\`, \`_\` and ` +
-      '`-`, or scaffold into a directory with such a name',
-  );
+  return assertProjectName(name);
 }
 
 /**
