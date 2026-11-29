@@ -476,6 +476,41 @@ it('adds workspace globs once and refuses a duplicate package name', async () =>
   expect(readFileSync(join(root, 'cybermp.config.json'), 'utf8')).toBe(configBefore);
 });
 
+it('extends an indentless pnpm workspace instead of corrupting it', async () => {
+  const root = project('indentless-workspace', 'night-city', 'pnpm');
+  writeFileSync(
+    join(root, 'pnpm-workspace.yaml'),
+    'packages:\n- "addons/*"\n\nallowBuilds:\n  esbuild: true\n',
+  );
+
+  const dir = await createAddon({ name: 'hud', dir: root, install: false });
+  expect(existsSync(join(dir, 'client/src/index.ts'))).toBe(true);
+
+  const ws = readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8');
+  // The original entry and every appended one stay in the project's indentless
+  // style; an indented entry would make the sequence inconsistent and pnpm
+  // refuses to parse it.
+  expect(ws).toContain('- "addons/*"\n- "addons/*/browser"\n');
+  expect(ws).not.toMatch(/^\s+- /m);
+  expect(ws).toContain('allowBuilds:\n  esbuild: true');
+  expect(ws.match(/- "addons\/\*\/client"/g)).toHaveLength(1);
+});
+
+it('refuses an unsupported pnpm workspace sequence before writing the addon', async () => {
+  const root = project('unsupported-workspace', 'night-city', 'pnpm');
+  const workspaceText = 'packages:\n  - "addons/*"\n  - [nested]\n';
+  writeFileSync(join(root, 'pnpm-workspace.yaml'), workspaceText);
+  const configBefore = readFileSync(join(root, 'cybermp.config.json'), 'utf8');
+
+  await expect(
+    createAddon({ name: 'other', dir: root, install: false }),
+  ).rejects.toMatchObject({ code: 'workspace.unsupported' });
+
+  expect(existsSync(join(root, 'addons/other'))).toBe(false);
+  expect(readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8')).toBe(workspaceText);
+  expect(readFileSync(join(root, 'cybermp.config.json'), 'utf8')).toBe(configBefore);
+});
+
 it('refuses a reserved resource name and writes nothing', async () => {
   const root = project('reserved');
   const before = readFileSync(join(root, 'cybermp.config.json'), 'utf8');

@@ -530,7 +530,7 @@ it('ships the REDscript example and wires it into the client', async () => {
 
   const client = read(dir, 'addons/gamemode/client/src/index.ts');
   expect(client).toContain('mp.game.onGameLoaded');
-  expect(client).toContain('mp.game.TestReds.Hello()');
+  expect(client).toContain('mp.game?.TestReds?.Hello?.()');
   expect(client).not.toContain('resourceStart');
 });
 

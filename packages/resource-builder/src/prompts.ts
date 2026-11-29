@@ -31,6 +31,7 @@ import { ADDON_REALMS, type AddonRealm } from './addons/types.js';
 import {
   assertProjectName,
   defaultProjectName,
+  existingBrowserChoice,
   initPackageManager,
   projectNameProblem,
 } from './commands/init.js';
@@ -350,7 +351,7 @@ export async function resolveInitAnswers(
   if (!force && asking && (await isNonEmptyDirectory(dir))) {
     force = await prompter.confirm({
       id: 'overwrite',
-      message: `\`${dir}\` is not empty. Overwrite the files the template names?`,
+      message: `\`${dir}\` is not empty. Overwrite the files the template names? Other files are kept.`,
       default: false,
     });
   }
@@ -469,24 +470,41 @@ function isAsking(partial: {
   return interactive && partial.yes !== true && partial.noInput !== true;
 }
 
-/** `init`'s browser questions; a flavor flag answers both. */
+/**
+ * `init`'s browser questions; a flavor flag answers both.
+ *
+ * Without a flag the resolver reads the project's existing choice first. A
+ * `--force` re-run must not silently switch an existing scaffold to `html`,
+ * and a project scaffolded with `--no-browser` keeps that choice unless the
+ * user answers otherwise. A directory with no recognizable scaffold falls back
+ * to the historical default: a browser realm with the `html` flavor.
+ */
 async function resolveBrowser(
   partial: InitAnswerInput,
   prompter: Prompter,
   asking: boolean,
 ): Promise<BrowserFlavor | false> {
   if (partial.browser !== undefined) return partial.browser;
-  if (!asking) return 'html';
+
+  const existing = await existingBrowserChoice(partial.dir);
+  if (!asking) return existing ?? 'html';
+
   const wanted = await prompter.confirm({
     id: 'browser',
-    message: 'Add a browser (CEF) realm?',
-    default: true,
+    message: typeof existing === 'string'
+      ? 'Keep a browser (CEF) realm? No removes the existing flavor’s template files only.'
+      : 'Add a browser (CEF) realm?',
+    default: existing === undefined ? true : existing !== false,
   });
-  return wanted ? askFlavor(prompter) : false;
+  if (!wanted) return false;
+  return askFlavor(prompter, existing === false ? undefined : existing);
 }
 
 /** The flavor question, asked whenever the browser realm is selected. */
-async function askFlavor(prompter: Prompter): Promise<BrowserFlavor> {
+async function askFlavor(
+  prompter: Prompter,
+  preferred: BrowserFlavor = 'html',
+): Promise<BrowserFlavor> {
   return chosen(
     await prompter.select({
       id: 'browser-flavor',
@@ -496,7 +514,7 @@ async function askFlavor(prompter: Prompter): Promise<BrowserFlavor> {
         label: flavorLabel(flavor),
         description: FLAVOR_DESCRIPTIONS[flavor],
       })),
-      default: 'html',
+      default: preferred,
     }),
     BROWSER_FLAVORS,
   );

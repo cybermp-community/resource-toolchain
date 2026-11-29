@@ -18,7 +18,9 @@
  * Errors, all `BuilderError` with a stable code: `workspace.read` when a file
  * exists but cannot be read, `workspace.parse` for malformed `package.json`,
  * `workspace.bad-type` when `workspaces` is neither a string array nor an
- * object with one, and `workspace.write` when the atomic replace fails.
+ * object with one, `workspace.unsupported` when the pnpm `packages:` sequence
+ * holds an entry shape the editor cannot extend safely, and `workspace.write`
+ * when the atomic replace fails.
  */
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -37,6 +39,23 @@ export const WORKSPACE_PATTERNS: readonly string[] = [
 /** The pnpm workspace file, relative to the project root. */
 const PNPM_WORKSPACE_FILENAME = 'pnpm-workspace.yaml';
 
+/**
+ * A workspace-file edit computed but not yet written.
+ *
+ * `create addon` plans the edit before it writes the addon tree, so a
+ * `pnpm-workspace.yaml` this version cannot extend is refused while the
+ * project is still untouched; {@link applyWorkspaceUpdate} writes the planned
+ * text after the tree exists.
+ */
+export interface WorkspaceUpdate {
+  /** Absolute path of the file to replace. */
+  readonly file: string;
+  /** Complete new contents of the file. */
+  readonly text: string;
+  /** Patterns the edit adds, in append order. */
+  readonly added: string[];
+}
+
 /** Indentation used for a new `packages:` sequence with no entries to copy. */
 const DEFAULT_INDENT = '  ';
 
@@ -46,7 +65,9 @@ const DEFAULT_INDENT = '  ';
  *
  * The sequence ends at the next top-level key or EOF, and the new entries are
  * inserted right after its last entry, keeping any comments and blank lines
- * that follow. A flow sequence (`packages: ["addons/*"]`) is parsed and kept —
+ * that follow. Both an indented and an indentless block sequence (`- "x"` at
+ * column 0) are extended in the style their first entry uses. A flow sequence
+ * (`packages: ["addons/*"]`) is parsed and kept —
  * extra globs the project listed are never dropped — and rendered as a block
  * list so the missing entries can be appended. When the file has no
  * `packages:` key the sequence is created at the top, because pnpm ignores
@@ -85,13 +106,14 @@ export function addPatternsToPnpmWorkspace(
   if (missing.length === 0) return text;
 
   const entryIndent = indent ?? DEFAULT_INDENT;
-  const added = missing.map((pattern) => `${entryIndent}- "${pattern}"`);
+  const added = missing.map((pattern) => `${entryIndent}- ${JSON.stringify(pattern)}`);
   lines.splice(lastEntry + 1, 0, ...added);
   return lines.join(eol);
 }
 
 /** The `packages:` header of a line: the key, any spacing before the colon, the colon. */
-const PACKAGES_HEADER = /^(packages\s*:)/;
+const PACKAGES_HEADER = /^(?:packages|"packages"|'packages')[ \t]*:/;
+const SIMPLE_TOP_LEVEL_KEY = /^[\w.-]+[ \t]*:(?:[ \t]|$)/;
 
 /** The one match both the header lookup and its value slice come from. */
 function packagesHeaderMatch(line: string): RegExpExecArray | null {
@@ -100,7 +122,25 @@ function packagesHeaderMatch(line: string): RegExpExecArray | null {
 
 /** Index of the `packages:` header line, or `-1`. */
 function findPackagesHeader(lines: readonly string[]): number {
-  return lines.findIndex((line) => packagesHeaderMatch(line) !== null);
+  let header = -1;
+  let hasKey = false;
+  for (const [index, line] of lines.entries()) {
+    const trimmed = line.trim();
+    if (trimmed === '' || trimmed.startsWith('#')) continue;
+    if (packagesHeaderMatch(line) !== null) {
+      if (header !== -1) throw unsupportedWorkspaceLine(line);
+      header = index;
+      hasKey = true;
+    } else if (SIMPLE_TOP_LEVEL_KEY.test(line)) {
+      hasKey = true;
+    } else if (!hasKey || !/^(?:[ \t]|-(?:[ \t]|$)|[\]}](?:[ \t]|$))/.test(line)) {
+      // An explicitly marked document, a complex key, or an entirely indented
+      // mapping is outside this editor's subset. Do not prepend a new document
+      // or accidentally add a duplicate key.
+      throw unsupportedWorkspaceLine(line);
+    }
+  }
+  return header;
 }
 
 /** The value after the `packages:` header, trimmed (`''` for a bare header). */
@@ -132,7 +172,7 @@ function appendToFlowSequence(
   if (missing.length === 0) return lines.join(eol);
 
   const block = [...entries, ...missing].map(
-    (pattern) => `${DEFAULT_INDENT}- "${pattern}"`,
+    (pattern) => `${DEFAULT_INDENT}- ${JSON.stringify(pattern)}`,
   );
   // Keep the header as written (`packages :` included) and its comment.
   const headerMatch = packagesHeaderMatch(lines[header] ?? '');
@@ -171,6 +211,9 @@ function parseFlowSequence(source: string): { entries: string[]; comment: string
   while (index < source.length) {
     const character = source[index] ?? '';
     if (quote !== undefined) {
+      if (character === '\n' || (quote === '"' && character === '\\')) {
+        throw unsupportedWorkspaceLine(source);
+      }
       if (character === quote) quote = undefined;
       current += character;
       index += 1;
@@ -182,15 +225,16 @@ function parseFlowSequence(source: string): { entries: string[]; comment: string
       index += 1;
       continue;
     }
+    if (character === '#') throw unsupportedWorkspaceLine(source);
     if (character === ']') {
       const value = current.trim();
-      if (value !== '') entries.push(unquote(value));
+      if (value !== '') entries.push(scalarEntry(value));
       closedAt = index;
       break;
     }
     if (character === ',') {
       const value = current.trim();
-      if (value !== '') entries.push(unquote(value));
+      if (value !== '') entries.push(scalarEntry(value));
       current = '';
       index += 1;
       continue;
@@ -207,7 +251,8 @@ function parseFlowSequence(source: string): { entries: string[]; comment: string
   }
 
   const trailing = source.slice(closedAt + 1).trim();
-  return { entries, comment: trailing.startsWith('#') ? ` ${trailing}` : '' };
+  if (trailing !== '' && !trailing.startsWith('#')) throw unsupportedWorkspaceLine(trailing);
+  return { entries, comment: trailing === '' ? '' : ` ${trailing}` };
 }
 
 /** Whether `source` contains a `]` outside quotes after its opening `[`. */
@@ -243,7 +288,7 @@ function pnpmPackageEntries(text: string): string[] {
   return scanPackages(lines, header).entries;
 }
 
-/** Walk the indented sequence after `packages:`, stopping at the next key. */
+/** Walk the sequence after `packages:`, stopping at the next key. */
 function scanPackages(
   lines: readonly string[],
   header: number,
@@ -260,16 +305,129 @@ function scanPackages(
       index += 1;
       continue;
     }
-    if (!/^\s/.test(line)) break;
-    if (trimmed.startsWith('-')) {
-      indent ??= line.slice(0, line.length - line.trimStart().length);
-      last = index;
-      entries.push(entryScalar(trimmed.slice(1)));
+    if (trimmed.startsWith('#')) {
+      index += 1;
+      continue;
     }
+    const leading = indentationOf(line);
+
+    if (indent === undefined) {
+      // pnpm accepts an indentless sequence (`packages:` then `- "addons/*"`
+      // at column 0) as well as an indented one. The first entry fixes the
+      // style every appended entry has to copy; treating an unindented `-` as
+      // "not part of the sequence" used to insert indented entries above it
+      // and leave a file pnpm refuses to parse.
+      if (/^-(?:\s|$)/.test(trimmed)) {
+        indent = leading;
+        last = index;
+        entries.push(blockEntry(trimmed));
+        index += 1;
+        continue;
+      }
+      if (leading !== '') throw unsupportedWorkspaceLine(line);
+      break;
+    }
+
+    if (leading.length < indent.length) {
+      // A `-` at another depth means the sequence nesting changed; the
+      // scalar-only editor cannot follow that safely.
+      if (trimmed.startsWith('-')) throw unsupportedEntry(trimmed);
+      break;
+    }
+    if (leading.length > indent.length) {
+      // A deeper line after an entry is a multi-line scalar or nested
+      // structure, neither of which this editor can extend.
+      throw unsupportedEntry(trimmed);
+    }
+    if (!/^-(?:\s|$)/.test(trimmed)) {
+      if (leading !== '') throw unsupportedWorkspaceLine(line);
+      break;
+    }
+    last = index;
+    entries.push(blockEntry(trimmed));
     index += 1;
   }
 
   return { entries, last, indent };
+}
+
+/** The leading whitespace of `line`, refusing YAML's forbidden tab indent. */
+function indentationOf(line: string): string {
+  const leading = line.slice(0, line.length - line.trimStart().length);
+  if (leading.includes('\t')) {
+    throw new BuilderError(
+      'workspace.unsupported',
+      '`packages:` in pnpm-workspace.yaml is tab-indented; only space indentation can be extended',
+    );
+  }
+  return leading;
+}
+
+/** The scalar of one `- …` entry, validated before anything is appended. */
+function blockEntry(trimmed: string): string {
+  return scalarEntry(entryWithoutComment(trimmed.slice(1)));
+}
+
+/**
+ * Refuse a sequence item that is not a plain scalar.
+ *
+ * A mapping (`key: value`), nested sequence (`[a]`), flow mapping (`{a: b}`),
+ * block scalar (`|`, `>`) or anchored/aliased/tagged item is not a glob this
+ * editor can compare or rewrite as one quoted block entry; appending next to it
+ * would either mis-parse the file or silently drop the project's membership.
+ * The check is quote-aware: `"*"` is a glob, `*alias` is not.
+ */
+function scalarEntry(value: string): string {
+  const trimmed = value.trim();
+  const quoted = /^["']/.test(trimmed);
+  if (quoted && !/^(?:"[^"\n]*"|'(?:[^'\n]|'')*')$/.test(trimmed)) {
+    throw unsupportedEntry(trimmed);
+  }
+  const collection = !quoted && /^[|>&*!?{\[]/.test(trimmed);
+  const mapping = !quoted && /:(?:\s|$)/.test(trimmed);
+  if (trimmed === '' || trimmed.includes('\n') || collection || mapping) {
+    throw unsupportedEntry(trimmed);
+  }
+  return trimmed.startsWith("'") ? unquote(trimmed).replace(/''/g, "'") : unquote(trimmed);
+}
+
+function unsupportedWorkspaceLine(line: string): BuilderError {
+  return new BuilderError(
+    'workspace.unsupported',
+    `cannot safely extend pnpm-workspace.yaml near ${JSON.stringify(line)}; refusing to rewrite the file`,
+  );
+}
+
+function unsupportedEntry(value: string): BuilderError {
+  return new BuilderError(
+    'workspace.unsupported',
+    `\`packages:\` in pnpm-workspace.yaml has the sequence entry ${JSON.stringify(value)}, ` +
+      'which is not a plain glob; refusing to rewrite the file',
+  );
+}
+
+/**
+ * Compute the workspace-file edit `pm` needs for `root`, without writing it.
+ *
+ * Returns `undefined` when the project already lists every
+ * {@link WORKSPACE_PATTERNS} glob. Throws before touching the file — and so
+ * before a caller's addon tree is written — when the file exists but cannot be
+ * extended (`workspace.read`, `workspace.bad-type`, `workspace.unsupported`).
+ *
+ * `create addon` plans the edit first, writes the addon tree, then calls
+ * {@link applyWorkspaceUpdate}; {@link ensureWorkspacePatterns} does both.
+ */
+export function planWorkspacePatterns(
+  root: string,
+  pm: PackageManager,
+): WorkspaceUpdate | undefined {
+  return pm === 'pnpm' ? planPnpmWorkspace(root) : planManifestWorkspaces(root);
+}
+
+/** Write a planned edit and return the patterns it added. */
+export function applyWorkspaceUpdate(update: WorkspaceUpdate): string[] {
+  writeAtomically(update.file, update.text);
+  return [...update.added];
 }
 
 /**
@@ -286,26 +444,25 @@ export async function ensureWorkspacePatterns(
   root: string,
   pm: PackageManager,
 ): Promise<string[]> {
-  if (pm === 'pnpm') return ensurePnpmWorkspace(root);
-  return ensureManifestWorkspaces(root);
+  const update = planWorkspacePatterns(root, pm);
+  return update === undefined ? [] : applyWorkspaceUpdate(update);
 }
 
-function ensurePnpmWorkspace(root: string): string[] {
+function planPnpmWorkspace(root: string): WorkspaceUpdate | undefined {
   const file = join(root, PNPM_WORKSPACE_FILENAME);
   const text = readFileOrUndefined(file);
   const existing = text === undefined ? [] : pnpmPackageEntries(text);
   const missing = WORKSPACE_PATTERNS.filter((pattern) => !existing.includes(pattern));
-  if (missing.length === 0) return [];
+  if (missing.length === 0) return undefined;
 
   const updated =
     text === undefined
       ? `${manifestBlock(WORKSPACE_PATTERNS, DEFAULT_INDENT).join('\n')}\n`
       : addPatternsToPnpmWorkspace(text, WORKSPACE_PATTERNS);
-  writeAtomically(file, updated);
-  return [...missing];
+  return { file, text: updated, added: [...missing] };
 }
 
-function ensureManifestWorkspaces(root: string): string[] {
+function planManifestWorkspaces(root: string): WorkspaceUpdate | undefined {
   const file = join(root, 'package.json');
   const text = readFileOrUndefined(file);
   if (text === undefined) {
@@ -318,12 +475,15 @@ function ensureManifestWorkspaces(root: string): string[] {
   const manifest = parseManifest(text, file);
   const workspaces = workspacesOf(manifest, file);
   const missing = WORKSPACE_PATTERNS.filter((pattern) => !workspaces.entries.includes(pattern));
-  if (missing.length === 0) return [];
+  if (missing.length === 0) return undefined;
 
   workspaces.assign([...workspaces.entries, ...missing]);
 
-  writeAtomically(file, `${JSON.stringify(manifest, null, 2)}\n`);
-  return [...missing];
+  return {
+    file,
+    text: `${JSON.stringify(manifest, null, 2)}\n`,
+    added: [...missing],
+  };
 }
 
 /** Where a manifest's workspace globs live, plus how to write them back. */
@@ -425,17 +585,18 @@ function unquote(value: string): string {
 }
 
 /**
- * The scalar of one block entry, without a trailing `# …` comment.
+ * One block entry's value without a trailing `# …` comment.
  *
  * YAML starts a comment at ` #`, so `- "addons/*" # core workspace` lists
  * `addons/*`; keeping the comment in the value would make the pattern look
  * absent and append it a second time. Only the comparison uses this — the
  * original line, comment included, is never rewritten.
  */
-function entryScalar(raw: string): string {
+function entryWithoutComment(raw: string): string {
   const value = raw.trim();
-  const comment = value.indexOf(' #');
-  return unquote(comment === -1 ? value : value.slice(0, comment).trim());
+  const quoted = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')(?=[ \t]*(?:#|$))/.exec(value);
+  if (quoted !== null) return quoted[0];
+  return value.replace(/[ \t]+#.*$/, '').trim();
 }
 
 function unique(patterns: readonly string[]): string[] {

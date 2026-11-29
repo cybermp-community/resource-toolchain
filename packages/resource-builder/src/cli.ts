@@ -138,8 +138,10 @@ Options:
                        client,server.
   --shared             Include the shared realm (create).
   --browser=<flavor>   Browser page flavor (init, create): html, react, vue or
-                       svelte. Implies the browser realm; default html.
-  --force              Scaffold into a non-empty directory (init).
+                       svelte. Implies the browser realm; default html, or the
+                       existing flavor on an init refresh.
+  --force              Scaffold into a non-empty directory (init); files the
+                       template does not name are kept.
   --yes                Accept every default without prompting; accepted by
                        every command.
   --no-input           Never prompt; a missing required value is a usage error.

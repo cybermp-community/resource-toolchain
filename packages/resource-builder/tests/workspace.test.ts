@@ -33,6 +33,31 @@ function read(root: string, file: string): string {
   return readFileSync(join(root, file), 'utf8');
 }
 
+/**
+ * Assert `text`'s `packages:` value is one block sequence at `indent` listing
+ * exactly {@link WORKSPACE_PATTERNS} in order.
+ *
+ * An offline structural check instead of a YAML parse: the property the editor
+ * has to keep is a single consistent entry indentation, which is what a mixed
+ * indentless/indented file breaks. `indent` is `''` for the indentless form.
+ */
+function assertBlockSequence(text: string, indent: string): void {
+  const lines = text.split('\n');
+  const header = lines.findIndex((line) => /^packages\s*:/.test(line));
+  expect(header).toBeGreaterThanOrEqual(0);
+  expect(lines[header]?.trim()).toBe('packages:');
+
+  const listed: string[] = [];
+  for (const line of lines.slice(header + 1)) {
+    if (line.trim() === '' || line.trim().startsWith('#')) continue;
+    if (!line.startsWith(`${indent}- `)) break;
+    const value = line.slice(indent.length + 2).trim();
+    expect(value).toMatch(/^".*"$/);
+    listed.push(value.slice(1, -1));
+  }
+  expect(listed).toEqual([...WORKSPACE_PATTERNS]);
+}
+
 describe('addPatternsToPnpmWorkspace', () => {
   it('appends missing patterns under packages: and keeps comments', () => {
     const text = 'packages:\n  - "addons/*"\n\nallowBuilds:\n  esbuild: true\n';
@@ -98,6 +123,55 @@ describe('addPatternsToPnpmWorkspace', () => {
     expect(flow).toContain('  - "addons/*/shared"');
   });
 
+  it('keeps an indentless packages sequence indentless', () => {
+    const text = 'packages:\n- "addons/*"\n\nallowBuilds:\n  esbuild: true\n';
+    const out = addPatternsToPnpmWorkspace(text, WORKSPACE_PATTERNS);
+    expect(out).toBe(
+      'packages:\n- "addons/*"\n- "addons/*/browser"\n- "addons/*/client"\n' +
+        '- "addons/*/server"\n- "addons/*/shared"\n\nallowBuilds:\n  esbuild: true\n',
+    );
+  });
+
+  it('refuses a sequence entry that is not a scalar it can extend', () => {
+    // `- key: value` is a mapping entry, `- [x]` a nested sequence and `- |` a
+    // block scalar: appending a scalar next to any of them would either
+    // mis-parse or silently drop the existing workspace membership.
+    for (const entry of ['glob: "addons/*"', '[addons/*]', '|', '&globs x']) {
+      const text = `packages:\n  - "addons/*"\n  - ${entry}\n`;
+      expect(() => addPatternsToPnpmWorkspace(text, WORKSPACE_PATTERNS)).toThrowError(
+        /workspace\.unsupported/,
+      );
+    }
+  });
+
+  it('accepts a quoted wildcard glob even though an unquoted one is an alias', () => {
+    const out = addPatternsToPnpmWorkspace('packages:\n  - "*"\n', ['addons/*']);
+    expect(out).toContain('  - "*"');
+    expect(out).toContain('  - "addons/*"');
+  });
+
+  it('extends a block sequence across an unindented comment', () => {
+    const input = 'packages:\n  - "addons/*"\n# plugin roots\n  - "plugins/*"\n';
+    expect(addPatternsToPnpmWorkspace(input, ['addons/*/client'])).toBe(
+      `${input}  - "addons/*/client"\n`,
+    );
+  });
+
+  it('refuses nested packages values instead of inserting a second value', () => {
+    expect(() => addPatternsToPnpmWorkspace('packages:\n  ["addons/*"]\n', ['addons/*/client']))
+      .toThrow(/workspace\.unsupported/);
+  });
+
+  it('extends a quoted packages key without adding a duplicate key', () => {
+    expect(addPatternsToPnpmWorkspace('"packages":\n- "addons/*"\n', ['addons/*/client']))
+      .toBe('"packages":\n- "addons/*"\n- "addons/*/client"\n');
+  });
+
+  it('safely quotes a flow entry that contains double quotes', () => {
+    expect(addPatternsToPnpmWorkspace(`packages: ['my"plugin/*']\n`, ['addons/*']))
+      .toBe(`packages:\n  - "my\\"plugin/*"\n  - "addons/*"\n`);
+  });
+
   it('turns an empty flow list into a block list', () => {
     const out = addPatternsToPnpmWorkspace(
       'packages: []\n\nallowBuilds:\n  esbuild: true\n',
@@ -110,6 +184,42 @@ describe('addPatternsToPnpmWorkspace', () => {
 });
 
 describe('ensureWorkspacePatterns', () => {
+  it('extends an indentless pnpm packages sequence without corrupting it', async () => {
+    const root = project();
+    const before = 'packages:\n- "addons/*"\n\nallowBuilds:\n  esbuild: true\n';
+    writeFileSync(join(root, 'pnpm-workspace.yaml'), before);
+
+    const added = await ensureWorkspacePatterns(root, 'pnpm');
+    expect(added).toEqual([
+      'addons/*/browser',
+      'addons/*/client',
+      'addons/*/server',
+      'addons/*/shared',
+    ]);
+
+    const text = read(root, 'pnpm-workspace.yaml');
+    // Offline structural check: the block sequence stays at column 0, which is
+    // the style pnpm accepted before the edit; an indented entry here would
+    // make the file's sequence internally inconsistent.
+    assertBlockSequence(text, '');
+    expect(text).toContain('allowBuilds:\n  esbuild: true');
+    expect(text).not.toMatch(/^\s+- /m);
+
+    expect(await ensureWorkspacePatterns(root, 'pnpm')).toEqual([]);
+    expect(read(root, 'pnpm-workspace.yaml')).toBe(text);
+  });
+
+  it('refuses unsupported pnpm sequence syntax without writing', async () => {
+    const root = project();
+    const text = 'packages:\n  - "addons/*"\n  - [nested]\n';
+    writeFileSync(join(root, 'pnpm-workspace.yaml'), text);
+
+    await expect(ensureWorkspacePatterns(root, 'pnpm')).rejects.toMatchObject({
+      code: 'workspace.unsupported',
+    });
+    expect(read(root, 'pnpm-workspace.yaml')).toBe(text);
+  });
+
   it('appends the missing globs to pnpm-workspace.yaml exactly once', async () => {
     const root = project();
     writeFileSync(
@@ -124,6 +234,7 @@ describe('ensureWorkspacePatterns', () => {
     for (const pattern of WORKSPACE_PATTERNS) {
       expect(text.match(new RegExp(`- "${pattern.replace(/\*/g, '\\*')}"`, 'g'))).toHaveLength(1);
     }
+    assertBlockSequence(text, '  ');
     expect(text).toContain('allowBuilds:\n  esbuild: true');
 
     expect(await ensureWorkspacePatterns(root, 'pnpm')).toEqual([]);

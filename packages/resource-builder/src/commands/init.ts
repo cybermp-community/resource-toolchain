@@ -15,9 +15,16 @@
  * 3. a target that exists is refused when it is not a directory or, unless
  *    `force`, when it holds anything at all;
  * 4. the tree is rendered, the selected browser flavor is materialized into
- *    `addons/gamemode/browser` (or removed with `--no-browser`), then the root
- *    `package.json` is adjusted for the package manager and the lint choice;
+ *    `addons/gamemode/browser` (or an explicitly chosen `--no-browser` removes
+ *    the previous page files), then the root `package.json` is adjusted for the
+ *    package manager and the lint choice;
  * 5. `<pm> install` runs unless `install: false`.
+ *
+ * A `force` refresh is not a wipe: it overwrites the files the template names
+ * and keeps every other file. On the browser realm, only the previous flavor's
+ * own template files are replaced when the flavor changes; an omitted browser
+ * option keeps the choice the project already made rather than silently
+ * switching to `html`.
  *
  * Steps 1–2 write nothing, and the target directory is not even created for a
  * project that fails them; a rejected invocation leaves the filesystem exactly
@@ -37,7 +44,18 @@
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rmdir,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   detectPackageManager,
@@ -119,6 +137,16 @@ const GAMEMODE_BROWSER_DIR = 'addons/gamemode/browser';
 /** The example addon's manifest, edited by `init` for the browser choice. */
 const GAMEMODE_MANIFEST = 'addons/gamemode/resource.toml';
 
+/** The `sendToCef` helper rendered into the client when a page exists. */
+const CEF_SEND = `function sendToCef(text: string): void {
+  mp.events.emitCef('gamemode:sendToCef', text);
+}`;
+
+/** The same helper for `--no-browser`: it keeps the call site but sends nothing. */
+const NO_CEF_SEND = `function sendToCef(_text: string): void {
+  // This project has no browser (CEF) realm, so there is no page to notify.
+}`;
+
 /** Options of {@link initProject}. */
 export interface InitOptions {
   /** Project directory to create or fill; `.` is the current directory. */
@@ -145,10 +173,11 @@ export interface InitOptions {
   types?: TypesMode;
   /**
    * Browser realm: a flavor to materialize into `addons/gamemode/browser`, or
-   * `false` for no browser realm at all (`--no-browser`). Defaults to `html`.
+   * `false` for no browser realm at all (`--no-browser`). Absent keeps the
+   * flavor an existing scaffold already uses, otherwise defaults to `html`.
    */
   browser?: BrowserFlavor | false;
-  /** Render into a non-empty directory, overwriting the files the template names. */
+  /** Render into a non-empty directory, overwriting only the files the template names. */
   force?: boolean;
 }
 
@@ -190,15 +219,23 @@ export async function initProject(options: InitOptions): Promise<InitReport> {
   const packageManager = initPackageManager(target, options.pm);
   const template = templateDirectory(options.template ?? DEFAULT_TEMPLATE);
   const pins = resolveTypePins(TYPED_REALMS, options.types);
-  const browser = options.browser ?? DEFAULT_BROWSER_FLAVOR;
+  const previous = await existingBrowserChoice(target);
+  const browser = options.browser ?? previous ?? DEFAULT_BROWSER_FLAVOR;
   const managerVersion = probeVersion(packageManager);
-  const vars = templateVars(name, packageManager, managerVersion, pins);
+  const vars = templateVars(name, packageManager, managerVersion, pins, browser);
 
   await prepareTarget(target, options.force === true);
-  await renderTemplate(template, target, vars);
-  await finalizeGamemodeManifest(target, browser);
-  await materializeBrowser(target, name, pins, browser);
-  await finalizeProject(target, { packageManager, lint });
+  const browserUpdate = await stageBrowserUpdate(target, name, pins, previous, browser);
+  try {
+    await renderTemplate(template, target, vars);
+    await finalizeGamemodeManifest(target, browser);
+    await finalizeProject(target, { packageManager, lint });
+    await installBrowserUpdate(browserUpdate);
+  } finally {
+    if (browserUpdate.staging !== undefined) {
+      await rm(browserUpdate.staging, { recursive: true, force: true });
+    }
+  }
 
   if (installed) {
     await runPackageManager(target, packageManager, ['install'], {
@@ -409,15 +446,17 @@ function builderRange(root: string): string {
  *
  * Three values depend on the package manager `init` resolved: the pin, the
  * recursive `typecheck` script, and the spec the client and server packages use
- * to depend on the shared package. The browser realm is handled after rendering
- * (`finalizeGamemodeManifest` and `materializeBrowser`), because the manifest
- * and the page tree depend on whether a browser was selected.
+ * to depend on the shared package. The browser realm is materialized after
+ * rendering, because the page tree depends on whether a browser was selected;
+ * the client's CEF helper is chosen here so the generated source never sends to
+ * a page a `--no-browser` project does not have.
  */
 function templateVars(
   name: string,
   packageManager: PackageManager,
   managerVersion: string | undefined,
   pins: TypePins,
+  browser: BrowserFlavor | false,
 ): Record<string, string> {
   const root = packageRoot();
   const vars: Record<string, string> = {
@@ -431,6 +470,7 @@ function templateVars(
     GAMEMODE_CLIENT_PACKAGE: realmPackageName(name, 'gamemode', 'client'),
     GAMEMODE_SERVER_PACKAGE: realmPackageName(name, 'gamemode', 'server'),
     GAMEMODE_SHARED_PACKAGE: realmPackageName(name, 'gamemode', 'shared'),
+    CEF_SEND: browser === false ? NO_CEF_SEND : CEF_SEND,
   };
 
   for (const [realm, pin] of pins) {
@@ -484,38 +524,119 @@ function sharedDependencySpec(packageManager: PackageManager): string {
   return packageManager === 'pnpm' || packageManager === 'bun' ? 'workspace:*' : '*';
 }
 
-/**
- * Write the browser realm `init` selected into `addons/gamemode/browser`.
- *
- * The browser page is a flavor tree of its own (`templates/browser/<flavor>`),
- * not part of `project-default`: one project template renders every browser
- * choice. The realm directory is cleared first for every choice: `--no-browser`
- * must leave no CEF page behind, and a `--force` scaffold that switches flavor
- * must not keep the previous one's files (`src/App.vue` next to `src/App.tsx`).
- *
- * Errors: `types.missing` when the browser pin was not resolved (it always is
- * for `init`), the `init.template-*` codes from the flavor render, and
- * `init.write`.
- */
-async function materializeBrowser(
+/** The existing generated browser choice, or `undefined` if unrecognized. */
+export async function existingBrowserChoice(
+  dir: string,
+): Promise<BrowserFlavor | false | undefined> {
+  const manifest = join(dir, GAMEMODE_MANIFEST);
+  try {
+    const text = await readFile(manifest, 'utf8');
+    if (!/^[ \t]*cef_url[ \t]*=/m.test(text)) return false;
+
+    const browserDir = join(dir, GAMEMODE_BROWSER_DIR);
+    if (!(await lstat(browserDir)).isDirectory()) return undefined;
+    const addon = JSON.parse(await readFile(join(dirname(manifest), 'package.json'), 'utf8')) as {
+      name?: unknown;
+    };
+    const browser = JSON.parse(await readFile(join(browserDir, 'package.json'), 'utf8')) as {
+      name?: unknown;
+      private?: boolean;
+      scripts?: Record<string, unknown>;
+      devDependencies?: Record<string, unknown>;
+    };
+    // Vite alone is not evidence of ownership. Recognize the names and scripts
+    // of the shipped scaffold, including projects created before this fix.
+    if (
+      typeof addon?.name !== 'string' || browser?.name !== `${addon.name}-browser` ||
+      browser.private !== true || browser.scripts?.['build'] !== 'vite build' ||
+      browser.scripts['dev'] !== 'vite' || browser.scripts['preview'] !== 'vite preview' ||
+      browser.devDependencies?.['vite'] === undefined
+    ) return undefined;
+
+    const deps = browser.devDependencies;
+    if (deps['@vitejs/plugin-react'] !== undefined) return 'react';
+    if (deps['@vitejs/plugin-vue'] !== undefined) return 'vue';
+    if (deps['@sveltejs/vite-plugin-svelte'] !== undefined) return 'svelte';
+    return 'html';
+  } catch {
+    // An incomplete or customized scaffold does not authorize stale removal.
+    return undefined;
+  }
+}
+
+interface BrowserUpdate {
+  dir: string;
+  staging?: string;
+  files: readonly string[];
+  stale: readonly string[];
+}
+
+/** Render and stage the replacement before changing any existing files. */
+async function stageBrowserUpdate(
   target: string,
   projectName: string,
   pins: TypePins,
+  previous: BrowserFlavor | false | undefined,
   browser: BrowserFlavor | false,
-): Promise<void> {
+): Promise<BrowserUpdate> {
   const dir = join(target, GAMEMODE_BROWSER_DIR);
+  const replacement = browser === false ? new Map<string, string>() :
+    await renderBrowserTree(browser, projectName, pins);
+  const files = [...replacement.keys()];
+  const owned = typeof previous !== 'string' ? undefined : previous === browser ? replacement :
+    await renderBrowserTree(previous, projectName, pins);
+  const stale = [...(owned?.keys() ?? [])].filter((path) => !replacement.has(path));
 
-  // Clear the realm for both choices: `--no-browser` removes it, and a flavor
-  // switch must not leave the previous flavor's entry files behind.
-  await rm(dir, { recursive: true, force: true }).catch((error: unknown) => {
-    throw new BuilderError(
-      'init.write',
-      `cannot remove \`${GAMEMODE_BROWSER_DIR}\`: ${errorMessage(error)}`,
+  for (const path of files) {
+    await assertBrowserFile(
+      target, `${GAMEMODE_BROWSER_DIR}/${path}`, owned?.has(path) ? 'replace' : 'create',
     );
-  });
+  }
+  for (const path of stale) {
+    await assertBrowserFile(target, `${GAMEMODE_BROWSER_DIR}/${path}`, 'remove');
+  }
+  if (files.length === 0) return { dir, files, stale };
 
-  if (browser === false) return;
+  let staging: string | undefined;
+  try {
+    staging = await mkdtemp(join(target, '.cybermp-browser-'));
+    for (const [path, text] of replacement) {
+      const file = join(staging, path);
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, text);
+    }
+    return { dir, staging, files, stale };
+  } catch (error) {
+    if (staging !== undefined) await rm(staging, { recursive: true, force: true });
+    throw new BuilderError('init.write', `cannot stage browser files: ${errorMessage(error)}`);
+  }
+}
 
+/** Move only staged files into place, and then retire obsolete template files. */
+async function installBrowserUpdate({ dir, staging, files, stale }: BrowserUpdate): Promise<void> {
+  try {
+    if (staging !== undefined) {
+      for (const path of files) {
+        const destination = join(dir, path);
+        await mkdir(dirname(destination), { recursive: true });
+        await rename(join(staging, path), destination);
+      }
+    }
+    for (const path of stale) {
+      await rm(join(dir, path), { force: true });
+    }
+    if (stale.length > 0) await pruneEmptyBrowserDirectories(dir, stale);
+  } catch (error) {
+    throw new BuilderError('init.write', `cannot update the browser realm: ${errorMessage(error)}`);
+  }
+}
+
+/** Render one flavor package with the current project's package names. */
+async function renderBrowserTree(
+  flavor: BrowserFlavor,
+  projectName: string,
+  pins: TypePins,
+): Promise<Map<string, string>> {
   const pin = pins.get('browser');
   if (pin === undefined) {
     throw new BuilderError(
@@ -524,20 +645,79 @@ async function materializeBrowser(
     );
   }
 
-  const files = await renderBrowserFlavor(browser, {
+  return renderBrowserFlavor(flavor, {
     BROWSER_PACKAGE_NAME: realmPackageName(projectName, 'gamemode', 'browser'),
     BROWSER_TYPES_PACKAGE: pin.name,
     BROWSER_TYPES_VERSION: pin.version,
   });
+}
 
-  for (const [relative, text] of files) {
-    const file = join(dir, relative);
-    await mkdir(dirname(file), { recursive: true }).catch((error: unknown) => {
-      throw new BuilderError('init.write', `cannot write \`${file}\`: ${errorMessage(error)}`);
-    });
-    await writeFile(file, text).catch((error: unknown) => {
-      throw new BuilderError('init.write', `cannot write \`${file}\`: ${errorMessage(error)}`);
-    });
+/** Refuse to traverse links or replace a directory with a template file. */
+async function assertBrowserFile(
+  target: string,
+  path: string,
+  action: 'create' | 'replace' | 'remove',
+): Promise<void> {
+  const parts = path.split('/');
+  let current = target;
+  for (const [index, part] of parts.entries()) {
+    current = join(current, part);
+    let info;
+    try {
+      info = await lstat(current);
+    } catch (error) {
+      if (isErrno(error, 'ENOENT')) return;
+      throw new BuilderError('init.write', `cannot inspect \`${path}\`: ${errorMessage(error)}`);
+    }
+    const leaf = index === parts.length - 1;
+    if (!leaf && info.isDirectory()) continue;
+    if (leaf && action !== 'create' && info.isFile()) continue;
+    if (leaf && action === 'remove' && info.isSymbolicLink()) continue;
+    throw new BuilderError('init.write', `\`${path}\` has a conflicting path at \`${current}\``);
+  }
+}
+
+/**
+ * Remove directories the stale files leave empty, deepest first, never
+ * recursively: `rmdir` only succeeds on an empty directory, so a user file
+ * keeps its parent (and the browser realm itself) in place.
+ */
+async function pruneEmptyBrowserDirectories(
+  dir: string,
+  removed: readonly string[],
+): Promise<void> {
+  const parents = new Set<string>();
+  for (const relative of removed) {
+    const parts = relative.split('/');
+    while (parts.length > 1) {
+      parts.pop();
+      parents.add(parts.join('/'));
+    }
+  }
+
+  const ordered = [...parents].sort(
+    (left, right) => right.split('/').length - left.split('/').length,
+  );
+  for (const parent of ordered) {
+    await removeEmptyDirectory(join(dir, ...parent.split('/')), parent);
+  }
+  await removeEmptyDirectory(dir, GAMEMODE_BROWSER_DIR);
+}
+
+/** `rmdir` an empty directory; non-empty and already-removed are not errors. */
+async function removeEmptyDirectory(path: string, label: string): Promise<void> {
+  try {
+    await rmdir(path);
+  } catch (error) {
+    if (
+      isErrno(error, 'ENOENT') ||
+      isErrno(error, 'ENOTEMPTY') ||
+      isErrno(error, 'EEXIST') ||
+      isErrno(error, 'EPERM')
+    ) {
+      return;
+    }
+    throw new BuilderError('init.write', `cannot remove \`${label}\`: ${errorMessage(error)}`);
   }
 }
 
@@ -545,7 +725,46 @@ async function materializeBrowser(
  * Apply the browser choice to the example addon's manifest: the CEF URL and the
  * built page tree exist only when a browser realm was selected, while the
  * REDscript sources ship either way.
+ *
+ * The edit is line-ending independent: the template may have been checked out
+ * with LF or CRLF, and replacing only the matched characters keeps every other
+ * ending as it was.
  */
+export function applyBrowserToManifest(
+  text: string,
+  browser: BrowserFlavor | false,
+  manifest: string = GAMEMODE_MANIFEST,
+): string {
+  const cefLine = /^cef_url = "\.\/browser\/index\.html"[ \t]*(?:\r?\n|$)/m;
+  const assetsOnly = /^file = \["\.\/assets\/\*\*\/\*"\][ \t]*/m;
+  const withBrowser = /^file = \["\.\/browser\/\*\*\/\*", "\.\/assets\/\*\*\/\*"\]/m;
+
+  if (browser === false) {
+    return text.replace(cefLine, '').replace(withBrowser, 'file = ["./assets/**/*"]');
+  }
+
+  if (!cefLine.test(text)) {
+    throw new BuilderError(
+      'init.write',
+      `\`${manifest}\` does not declare the browser lines the template ships`,
+    );
+  }
+  // Idempotent: the browser glob is already in place.
+  if (withBrowser.test(text)) return text;
+  if (!assetsOnly.test(text)) {
+    throw new BuilderError(
+      'init.write',
+      `\`${manifest}\` does not declare the browser lines the template ships`,
+    );
+  }
+
+  return text.replace(
+    assetsOnly,
+    'file = ["./browser/**/*", "./assets/**/*"]',
+  );
+}
+
+/** Read the example manifest and apply the browser choice to it. */
 async function finalizeGamemodeManifest(
   target: string,
   browser: BrowserFlavor | false,
@@ -555,22 +774,7 @@ async function finalizeGamemodeManifest(
     throw new BuilderError('init.write', `cannot read \`${manifest}\`: ${errorMessage(error)}`);
   });
 
-  const cefLine = 'cef_url = "./browser/index.html"\n';
-  const assetsOnly = 'file = ["./assets/**/*"]';
-  const withBrowser = 'file = ["./browser/**/*", "./assets/**/*"]';
-
-  let rendered = text;
-  if (browser === false) {
-    rendered = rendered.replace(cefLine, '');
-  } else {
-    if (!rendered.includes(cefLine) || !rendered.includes(assetsOnly)) {
-      throw new BuilderError(
-        'init.write',
-        `\`${manifest}\` does not declare the browser lines the template ships`,
-      );
-    }
-    rendered = rendered.replace(assetsOnly, withBrowser);
-  }
+  const rendered = applyBrowserToManifest(text, browser);
 
   await writeFile(manifest, rendered).catch((error: unknown) => {
     throw new BuilderError('init.write', `cannot write \`${manifest}\`: ${errorMessage(error)}`);

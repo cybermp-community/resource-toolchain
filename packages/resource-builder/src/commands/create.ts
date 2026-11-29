@@ -36,8 +36,10 @@
  *    refused, an existing `addons/<name>` directory is refused, and no
  *    generated package name collides with a `package.json` name already in the
  *    project (an addon's realm packages included) or with the project itself;
- * 4. the tree is written, the workspace globs are ensured, and the addon is
- *    appended to `addons.local` only when no existing glob resolves it;
+ *    the workspace-file edit is planned here, so unsupported workspace syntax
+ *    is refused before anything is written;
+ * 4. the tree is written, the planned workspace edit is applied, and the addon
+ *    is appended to `addons.local` only when no existing glob resolves it;
  * 5. `<pm> install` runs at the project root unless `install: false`.
  *
  * Steps 1–3 write nothing, so a rejected invocation leaves the project exactly
@@ -85,7 +87,10 @@ import {
   type TypePins,
   type TypesMode,
 } from '../scaffold/types.js';
-import { ensureWorkspacePatterns } from '../scaffold/workspace.js';
+import {
+  applyWorkspaceUpdate,
+  planWorkspacePatterns,
+} from '../scaffold/workspace.js';
 
 // The realm names live with the addon types; re-exported here because
 // `create addon` is where callers have always found them.
@@ -187,6 +192,9 @@ export async function createAddon(options: CreateAddonOptions): Promise<string> 
   const untyped = options.types === 'none';
   const pins = resolveTypePins(realms.filter(isTypedRealm), options.types);
   const packageManager = detectPackageManager(root, options.pm);
+  // Planned before any write: a pnpm workspace file this version cannot
+  // extend is refused while the project still has no addon directory.
+  const workspaceUpdate = planWorkspacePatterns(root, packageManager);
 
   const config = loadConfigSync(root);
   const addonDir = join(root, 'addons', options.name);
@@ -206,7 +214,7 @@ export async function createAddon(options: CreateAddonOptions): Promise<string> 
     names,
   };
   await writeTree(addonDir, await addonFiles(context));
-  await ensureWorkspacePatterns(root, packageManager);
+  if (workspaceUpdate !== undefined) applyWorkspaceUpdate(workspaceUpdate);
   addLocalEntry(root, config.addons.local, addonDir, options.name);
 
   if (options.install !== false) {

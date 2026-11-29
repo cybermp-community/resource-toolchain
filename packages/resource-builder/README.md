@@ -181,7 +181,7 @@ command also accepts `--yes` (accept defaults, never prompt), `--no-input`
 
 | Command | What it does |
 | --- | --- |
-| `init` | Renders a project template (default `project-default`) into an empty directory, pins the type packages, runs `<pm> install` and prints the next steps. `--force` allows a non-empty directory; `--no-lint` leaves biome out; `--no-install` skips the install; `--browser=<flavor>` picks the example addon's browser page (`html` by default) and `--no-browser` leaves the realm out. Asks for unflagged values in a terminal. |
+| `init` | Renders a project template (default `project-default`) into an empty directory, pins the type packages, runs `<pm> install` and prints the next steps. `--force` allows a non-empty directory and overwrites only the files the template names; `--no-lint` leaves biome out; `--no-install` skips the install; `--browser=<flavor>` picks the example addon's browser page (`html` by default, or the existing flavor on a refresh) and `--no-browser` leaves the realm out. Asks for unflagged values in a terminal. |
 | `create addon` | Scaffolds `addons/<name>` inside an existing project: package marker, `resource.toml`, one workspace package per `--realms` entry (`client,server` by default, `--shared` adds `shared`), each realm's `tsconfig.json` and type packages. `--browser=<html|react|vue|svelte>` adds the browser realm in that flavor. Ensures the workspace globs, appends the addon to `addons.local` when no glob resolves it, and installs. Asks for unflagged values in a terminal. |
 | `build` | Resolves the project, builds local addons with esbuild, materializes every addon into `resourcesDir`, compiles `final_redscripts`, rewrites `server.toml` and writes `<workDir>/.addons.json`. |
 | `check` | Validates without writing: every addon against the contract, and `server.toml`'s `resources` array against the order a build would write. Never resolves or downloads a compiler. |
@@ -231,8 +231,9 @@ positional always wins and is never asked again. Prompts run only when both
 - `init` asks for the project name (default: the directory basename, sanitized),
   the package manager (the detected one, `pnpm` for a new directory), the type
   set (`official` or `community`), whether to add Biome, whether to add a
-  browser realm and then its flavor (default `html`), and whether to install.
-  A non-empty target asks before overwriting unless `--force` is given.
+  browser realm and then its flavor (default `html`, or the existing flavor on a
+  refresh), and whether to install. A non-empty target asks before overwriting
+  unless `--force` is given; files the template does not name are kept.
 - `create addon` asks for the addon name (required, no default), the realms
   (client and server selected), the flavor when the browser realm is selected,
   the type set (`official`, `community` or `none`), and whether to install.
