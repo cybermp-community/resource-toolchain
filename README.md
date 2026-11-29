@@ -52,7 +52,7 @@ The project contains `server.toml`, `cybermp.config.json`, and the `addons/gamem
 | `cybermp list`, `cybermp install`, `cybermp update`, `cybermp remove` | List, restore, update, or remove addons. |
 | `cybermp build [dir]`, `cybermp check [dir]` | Build resources and update `server.toml`, or validate without building. Use the same `--no-redscripts` setting for both. |
 | `cybermp download [dir]`, `cybermp run [dir]` | Download server binaries or start the downloaded server. The template's `dev` and `prod` scripts run `cybermp run` and `cybermp run --prod`. |
-| `cybermp pack <name> [dir]` | Produce a validated prebuilt addon under `<workDir>/pack/<name>` by default. `--out`, `--name`, and `--tarball` control the output. `--dry-run` previews the package; the browser build still runs if present. |
+| `cybermp pack <name> [dir]` | Stage and validate a prebuilt addon under `<workDir>/pack/<name>` by default. Use `--out` to change the directory and `--name` to change the package name. Use `--tarball` to produce the verified archive for publication. `--dry-run` previews the package without writing it, but still runs the browser build if present. |
 | `cybermp-addon check [dir] [--pack]` | Validate an addon; `--pack` also checks the files that `npm pack` would include. |
 | `cybermp-addon schema` | Print the path to the JSON Schema for `resource.toml`. |
 
@@ -64,7 +64,7 @@ The project contains `server.toml`, `cybermp.config.json`, and the `addons/gamem
 - `cybermp.requires` lists resource names, not package names or version constraints. It controls load order.
 - File paths in `resource.toml` must stay inside the addon; `cef_url` can also be an HTTP(S) URL. Use `file`, not `files`, in the manifest. Do not ship compiled `.redscript` or `.redscripts` caches.
 - A local source addon has a workspace package per included realm: `client`, `server`, `shared`, or `browser`. Each has its own TypeScript configuration; client and server can import the `shared` package by name. `check` and `build` reject the legacy single-package source layout (`layout.legacy`); prebuilt addons are exempt.
-- `cybermp pack` turns a local source addon into a distribution with `cybermp.build` set to `false`, built outputs and manifest assets, and a `files` list in `package.json`.
+- `cybermp pack` stages built outputs and manifest assets with `cybermp.build: false` and a `files` list in `package.json`. The staged directory is not checked against the package manager's inclusion rules. Publish the verified archive produced by `--tarball`, not the directory.
 
 ## Documentation
 

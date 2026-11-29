@@ -42,7 +42,7 @@ If `check` or `build` reports `layout.legacy`, move the old source addon aside, 
 
 On a fresh project, `cybermp init` defaults to `html` (plain TypeScript). Use `--browser=<flavor>` to choose `html`, `react`, `vue` or `svelte`, or `--no-browser` to omit the page. Use `cybermp create addon <name> --browser=<flavor>` to give another addon a page.
 
-On `init --force`, files at scaffold paths are overwritten. If you omit the browser option, init keeps the existing recognized choice. Switching flavors or explicitly passing `--no-browser` removes the previous flavor's scaffold files, while files you added at other paths are kept.
+On `init --force`, project files at scaffold paths can be overwritten. Browser files are handled separately: the scaffold uses its ownership inventory to refresh or remove only unchanged files it generated. Other files stay in place; a flavor switch stops if it would overwrite one. If the browser has no inventory, existing browser files are kept and reported. If you omit the browser option, `init` keeps the existing recognized choice.
 
 The example compiles `assets/reds/TestReds.reds` into `final_redscripts` with the default settings. After the server replies to the client greeting, the client calls `mp.game.TestReds.Hello()` if available and sends the text to the CEF page when enabled. `cybermp build --no-browser` skips the page build but still bundles the client and server scripts.
 

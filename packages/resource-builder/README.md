@@ -61,8 +61,10 @@ Every realm owns its `package.json`, `tsconfig.json`, `typecheck` script and
 dependencies because the `mp` global is typed differently per realm — one
 TypeScript program cannot include two declarations of it — and because each
 realm's toolchain differs: the browser page is a Vite app, the server bundle
-targets Node. The client and server import the shared package by package name,
-not by a relative path across packages.
+targets Node. The Vue browser package also depends on `@types/node`, which
+stock `vue-tsc` needs to typecheck its generated Vite config. The client and
+server import the shared package by package name, not by a relative path across
+packages.
 
 The realm packages are workspace members (`pnpm-workspace.yaml` for pnpm,
 `package.json#workspaces` for npm, yarn and bun) under the five globs
@@ -72,10 +74,10 @@ The client and server depend on the shared package with `workspace:*` under
 pnpm and bun; scaffolds for npm and yarn use `*` to link the local member by
 version.
 
-A browser package with a `scripts.build` is run through the manager its own
-directory declares (or its lockfile), falling back to the project root's
-declaration or lockfile and then to npm. The generated browser packages declare
-nothing, so they build with the workspace manager.
+For a browser package with `scripts.build`, both `build` and `pack` look for
+`packageManager` or a lockfile in the browser package first, then in the
+project root. If neither declares a manager, they use npm. The generated
+browser packages use the workspace manager by default.
 
 `check` reports a source addon that still uses the legacy single-package layout
 as `layout.legacy` errors, and `build` refuses it with the same code before the
@@ -174,7 +176,7 @@ command also accepts `--yes` (accept defaults, never prompt), `--no-input`
 
 | Command | What it does |
 | --- | --- |
-| `init` | Renders a project template (default `project-default`) into an empty directory, pins the type packages, runs `<pm> install` and prints the next steps. `--force` allows a non-empty directory and refreshes scaffold files (see [The project template](#the-project-template)); `--no-lint` leaves biome out; `--no-install` skips the install; `--browser=<flavor>` picks the example addon's browser page (`html` by default, or the existing flavor on a refresh) and `--no-browser` leaves the realm out. Asks for unflagged values in a terminal. |
+| `init` | Renders a project template (default `project-default`) into an empty directory, pins the type packages, runs `<pm> install` and prints the next steps. `--force` allows a non-empty directory and refreshes scaffold files; browser page files are replaced only when the scaffold can prove they are unchanged (see [The project template](#the-project-template)); `--no-lint` leaves biome out; `--no-install` skips the install; `--browser=<flavor>` picks the example addon's browser page (`html` by default, or the existing flavor on a refresh) and `--no-browser` leaves the realm out. Asks for unflagged values in a terminal. |
 | `create addon` | Scaffolds `addons/<name>` inside an existing project: package marker, `resource.toml`, one workspace package per `--realms` entry (`client,server` by default, `--shared` adds `shared`), each realm's `tsconfig.json` and type packages. `--browser=<html|react|vue|svelte>` adds the browser realm in that flavor. Ensures the workspace globs, appends the addon to `addons.local` when no glob resolves it, and installs. Asks for unflagged values in a terminal. |
 | `build` | Resolves the project, builds local addons with esbuild, materializes every addon into `resourcesDir`, compiles `final_redscripts`, rewrites `server.toml` and writes `<workDir>/.addons.json`. |
 | `check` | Validates without writing: every addon against the contract, and `server.toml`'s `resources` array against the order a build would write. Never resolves or downloads a compiler. |
@@ -185,7 +187,7 @@ command also accepts `--yes` (accept defaults, never prompt), `--no-input`
 | `update` | Re-resolves releases to the latest tag (a pinned tag stays pinned unless `--to` is given) and recomputes the hash of local path addons. |
 | `download` | Downloads the CyberMP server builds for `server.platforms` (or `--platform`) into `<workDir>/mp/<platform>`. `--version` and `--latest` are mutually exclusive. |
 | `run` | Starts `<workDir>/mp/<platform>/cybermp-server -run -rdir=<resourcesDir>` with the project as its working directory; `--prod` sets `NODE_ENV=production`, otherwise `development`. A non-zero server exit becomes the CLI's exit code. |
-| `pack` | Builds one local source addon into a publishable prebuilt package under `<workDir>/pack/<name>`: every `file` path, the client/server bundles, the browser page, and a distribution `package.json` (`cybermp.build: false`, a `files` list of everything produced) validated as prebuilt. See [Publishing an addon](#publishing-an-addon). |
+| `pack` | Builds one local source addon into a staged prebuilt package under `<workDir>/pack/<name>`: every `file` path, the client/server bundles, the browser page, and a distribution `package.json` (`cybermp.build: false`, a `files` list of everything produced) validated as prebuilt. Without `--tarball` the directory is not checked against npm's inclusion rules and is not publish-ready; `--tarball` adds the verified archive. See [Publishing an addon](#publishing-an-addon). |
 
 Notes on the build flags:
 
@@ -226,7 +228,9 @@ positional always wins and is never asked again. Prompts run only when both
   set (`official` or `community`), whether to add Biome, whether to add a
   browser realm and then its flavor (default `html`, or the existing flavor on a
   refresh), and whether to install. A non-empty target asks before overwriting
-  unless `--force` is given; files the template does not name are kept.
+  unless `--force` is given; without a prompt it fails with
+  `init.directory-not-empty` (exit `1`). Files the template does not name are
+  kept.
 - `create addon` asks for the addon name (required, no default), the realms
   (client and server selected), the flavor when the browser realm is selected,
   the type set (`official`, `community` or `none`), and whether to install.
@@ -249,11 +253,24 @@ browser type package. `init --browser=<flavor>` picks one, `init --no-browser`
 omits the realm, and `build --no-browser` skips the CEF build while still
 bundling the scripts.
 
-When refreshing a project with `init --force`, scaffold files are overwritten.
-An omitted browser option keeps the existing recognized choice. Switching
-flavors or passing `--no-browser` removes only the previous flavor’s scaffold
-files; custom files outside those paths are kept, including files under
-`addons/gamemode/browser`.
+When refreshing a project with `init --force`, the project files the template
+names are overwritten and everything else stays. The generated browser package
+carries an ownership record, `addons/gamemode/browser/.cybermp-browser.json`,
+holding each generated path and its SHA-256. A refresh replaces or retires only
+a path that record proves it wrote and that you left unchanged. A generated
+file you edited is kept and listed at the end of the run; so is a file the
+refresh would otherwise write or retire but cannot prove it owns. A flavor
+switch that would need to overwrite such a file stops with `init.write` instead;
+`--no-browser` retires the generated page files it can prove and keeps the rest.
+A scaffold from before the record existed has no ownership evidence: existing
+page files are kept and listed, missing ones are added, and a flavor switch that
+would overwrite one stops with `init.write`. An omitted browser option keeps the
+existing recognized choice.
+
+At commit `474b5c0`, a legacy browser scaffold without an inventory could
+also refresh or retire files that matched the shipped template byte for byte.
+Unmatched files were kept and reported. The current builder no longer treats
+those template matches as proof of ownership.
 
 The root scripts are:
 
@@ -336,7 +353,17 @@ every file `resource.toml` references. `cybermp pack` performs that translation:
 pnpm exec cybermp pack hud
 ```
 
-The command prepares `.cybermp/pack/hud` locally; it does not publish.
+The command writes `.cybermp/pack/hud` and publishes nothing. Without
+`--tarball` the directory is *staged*: it is assembled and validated as a
+prebuilt addon, but npm's inclusion rules were not exercised, and npm can still
+leave out a file the distribution `files` list declares. The staged directory
+is not publish-ready. To build and verify the archive, rerun:
+
+```bash
+pnpm exec cybermp pack hud --tarball
+```
+
+Publish the archive at the path the command prints.
 
 The package is assembled in a unique staging directory beside the destination
 and moved to `<workDir>/pack/<name>` only after it passes validation:
@@ -356,41 +383,60 @@ and moved to `<workDir>/pack/<name>` only after it passes validation:
    regular file (including `browser/**` output) is an error. The tree then runs
    the same prebuilt pass an installing project uses. A failure removes staging
    and leaves the previous output untouched.
-5. `--tarball` produces the archive before the swap. With npm, the dry-run
-   file list must match the expected package contents (the distribution
-   `files` plus `package.json`). Both the older array and npm 12 object output
-   formats are accepted. For every package manager, the real archive contents
-   are checked by listing members without extracting them. A file npm
-   always ignores, such as `.npmrc`, therefore fails the pack instead of
-   producing a package that claims to be complete.
+5. With `--tarball`, the archive is produced before the swap and stays inside
+   the package directory; the printed path is the file to publish. With npm,
+   the dry-run file list must match the expected package contents (the
+   distribution `files` plus `package.json`). Both the older array and npm 12
+   object output formats are accepted. For every package manager, the real
+   archive contents are checked by listing members without extracting them. A
+   file npm always ignores, such as `.npmrc`, therefore fails the pack instead
+   of producing a package that claims to be complete.
 
-A packed directory carries a dedicated `.cybermp-pack.json` marker
-(`format`, `addon`, `version`). `--out` replaces only a directory with a valid
-marker for the same addon. Unmarked directories and symlink destinations are
-refused, as are the project root, the source addon, its realm directories and
-its parents, including paths that resolve to them through symlinks. The previous output
-is renamed aside, restored if the swap fails, and removed only after the new
-package is in place — no destination is ever deleted recursively.
+A packed directory carries a dedicated `.cybermp-pack.json` marker. Format 3
+records `format`, `addon`, `version`, `out` and `files`: `out` is the real
+destination the package was written to, and `files` holds every generated path
+relative to the package with its SHA-256. The inventory includes the
+distribution `package.json` and any tarball, but never the marker itself.
+`--out` replaces only a directory whose marker passes every check: format 3,
+the same addon name, an `out` equal to this destination's real path, and a tree
+that still matches the recorded inventory exactly. An added, changed or missing
+file, or an entry that is not a regular file, makes the pack fail with
+`pack.ownership` before anything moves. A marker copied from another directory
+is refused with `pack.ownership` even when its files match. An older marker
+(format 1 or 2) cannot prove which destination it belongs to and is refused as
+`pack.legacy-output`; a directory without a readable marker is
+`pack.out-exists`. The project and source addon roots, their parents, and
+paths that overlap source realm directories are refused with `pack.bad-out`.
+That includes aliases to protected paths; the destination itself cannot be a
+symlink either. The previous output is renamed aside, restored if the swap
+fails, and removed only after the new package is in place; the destination is
+never deleted recursively.
+
+Commit `474b5c0` used format 2: it checked the same file inventory but did
+not record `out`. It already refused format 1 (`pack.legacy-output`) because
+that format had no inventory. To repack an older output with the current
+builder, move the old directory aside or choose a new `--out`.
 
 `pack` writes its package output under `<workDir>/pack/<name>` (or `--out`)
 and nothing else in the project: `resources/`, `server.toml`,
 `cybermp.lock.json` and the build record stay untouched. The one exception is
 the browser build: like `cybermp build` it runs the addon's own browser command
 in `addons/<name>/browser` and leaves that command's `dist` directory there
-(`--dry-run` runs the build too). If `--dry-run` and `--tarball` are both
-passed, no archive is created.
+(`--dry-run` runs the build too). `--dry-run` and `--tarball` cannot be
+combined; passing both is a usage error (exit `2`).
 
 | Flag | Effect |
 | --- | --- |
-| `--out=<dir>` | Write the package directory there instead of `<workDir>/pack/<name>`. Only previous pack output marked for the same addon is replaced; an unmarked directory is refused. |
+| `--out=<dir>` | Write the package directory there instead of `<workDir>/pack/<name>`. Only previous pack output of the same addon, written to this destination and unchanged since, is replaced; an unmarked directory is refused. |
 | `--name=<package>` | npm name of the packed package (default: the addon root's own name). |
-| `--dry-run` | Print the file list and the distribution `package.json`; no package directory is written, but the browser build still runs and updates the addon's `browser/dist`, exactly as `cybermp build` does. |
-| `--tarball` | Run the project's package manager's `pack`, verify the archive against the distribution files and print the tarball it wrote. |
+| `--dry-run` | Print the file list and the distribution `package.json`; no package directory or marker is written, but the browser build still runs and updates the addon's `browser/dist`, exactly as `cybermp build` does. |
+| `--tarball` | Run the project's package manager's `pack`, verify the archive against the distribution files, keep it in the package directory and print its path. This is the verified artifact to publish. |
 | `--verbose` | Stream the browser build and real tarball command's output to stderr, one clean line at a time. |
 
 Only a source addon can be packed (`pack.not-source` otherwise); an addon name
-that matches nothing is `pack.unknown-addon`. The packed package is published
-like any npm package and resolved by `cybermp add <package>` on the other side.
+that matches nothing is `pack.unknown-addon`. Publication uses the verified
+tarball, and the published package is resolved by `cybermp add <package>` like
+any npm addon.
 
 ## The lock file
 
