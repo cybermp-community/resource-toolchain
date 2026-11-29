@@ -11,6 +11,9 @@
  * path or a `..` segment would reach outside the addon and is refused before
  * anything is read from disk, and every match is resolved through
  * `realpath` so a symlink cannot smuggle a file from outside the package.
+ * Matches below a `node_modules` directory are skipped rather than refused:
+ * that subtree is an installed dependency tree (pnpm links it to a store
+ * outside the package), never content the addon ships.
  * Broken symlinks are skipped — a glob legitimately matches them, and there is
  * nothing to copy or compile.
  *
@@ -63,6 +66,12 @@ export function expandFilePattern(
     // paths against `/`-separated manifest strings, so normalize once here —
     // on Windows `browser\index.html` must read as `browser/index.html`.
     const path = match.split(sep).join('/');
+    // `node_modules` is installation state, never shipped content: a pnpm
+    // install links every dependency to a store outside the package, so the
+    // template glob `./browser/**/*` matches links that resolve outside the
+    // addon and would fail the stage with `path-outside`. Skipping the subtree
+    // here fixes materialization, redscript collection and pack at once.
+    if (hasNodeModulesSegment(path)) continue;
     if (seen.has(path)) continue;
     seen.add(path);
 
@@ -102,6 +111,17 @@ export function manifestPath(value: string, key: string, area: string): string {
     throw pathOutside(area, key, value, 'escapes the addon');
   }
   return segments.join('/');
+}
+
+/**
+ * True when `value` has a `node_modules` path segment.
+ *
+ * Manifest paths are compared with `/`, so a Windows separator is normalized
+ * first. A dependency tree is installed, not authored: nothing below
+ * `node_modules` is content a package ships.
+ */
+export function hasNodeModulesSegment(value: string): boolean {
+  return value.replace(/\\/g, '/').split('/').includes('node_modules');
 }
 
 /** Real path of the addon root, shared by every pattern of that addon. */

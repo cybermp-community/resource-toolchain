@@ -33,6 +33,7 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import { cp, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { BrowserBuildConfig } from '@cybermp-community/addon';
+import { hasNodeModulesSegment } from '../addons/files.js';
 import { detectPackageManager } from '../addons/sources/npm.js';
 import { BuilderError } from '../errors.js';
 
@@ -293,7 +294,13 @@ async function copyDirectory(from: string, to: string): Promise<void> {
   try {
     await rm(to, { recursive: true, force: true });
     await mkdir(dirname(to), { recursive: true });
-    await cp(from, to, { recursive: true });
+    // A static `browser/` is copied as it is, but an installed dependency tree
+    // is not part of the artifact: `node_modules` holds a pnpm store symlink
+    // (or a whole dependency tree) that must not end up in the resources dir.
+    await cp(from, to, {
+      recursive: true,
+      filter: (source) => !hasNodeModulesSegment(relative(from, source)),
+    });
   } catch (error) {
     throw new BuilderError('build.copy', `cannot copy \`${from}\` to \`${to}\`: ${message(error)}`);
   }

@@ -10,6 +10,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -239,6 +240,32 @@ it('keeps a built browser directory when the next build skips it', async () => {
   expect(
     readdirSync(join(FIXTURE, '.cybermp')).filter((name) => name.startsWith('.browser-preserve')),
   ).toEqual([]);
+});
+
+it('ignores an installed node_modules in a source addon browser glob', async () => {
+  // The template manifest ships `file = ["./browser/**/*"]`; after `pnpm
+  // install` the browser package holds a `node_modules` whose entries link to
+  // a store outside the addon. Neither `check` nor `build` may trip over it.
+  const FIXTURE = copyProject('browser-node-modules');
+  const addonDir = join(FIXTURE, 'addons/hud');
+  mkdirSync(join(addonDir, 'browser/node_modules'), { recursive: true });
+  writeFileSync(join(addonDir, 'browser/index.html'), '<!doctype html><title>hud</title>\n');
+  ensureRealmPackages(addonDir);
+  writeFileSync(
+    join(addonDir, 'resource.toml'),
+    `${readFileSync(join(addonDir, 'resource.toml'), 'utf8')}file = ["./browser/**/*"]\n`,
+  );
+  const store = join(FIXTURE, 'store/typescript');
+  mkdirSync(store, { recursive: true });
+  writeFileSync(join(store, 'index.js'), 'export {};\n');
+  symlinkSync(store, join(addonDir, 'browser/node_modules/typescript'), 'dir');
+
+  await buildProject(FIXTURE, {});
+
+  const check = await checkProject(FIXTURE);
+  expect(check.issues.filter((issue) => issue.level === 'error')).toEqual([]);
+  expect(readFileSync(join(FIXTURE, 'resources/hud/browser/index.html'), 'utf8')).toContain('hud');
+  expect(existsSync(join(FIXTURE, 'resources/hud/browser/node_modules'))).toBe(false);
 });
 
 it('restores the browsers it moved when a later preserve move fails', async () => {
