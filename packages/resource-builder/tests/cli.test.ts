@@ -227,7 +227,7 @@ it('wires --types through init and create addon', () => {
   const official = run(['init', 'official', '--types=official', '--no-install'], target);
   expect(official.status).toBe(0);
   const theOfficial = JSON.parse(
-    readFileSync(join(target, 'official/addons/gamemode/package.json'), 'utf8'),
+    readFileSync(join(target, 'official/addons/gamemode/client/package.json'), 'utf8'),
   ) as { devDependencies: Record<string, string> };
   expect(theOfficial.devDependencies['@cybermp/client-types']).toBeDefined();
   expect(theOfficial.devDependencies['@cybermp-community/client-types']).toBeUndefined();
@@ -247,6 +247,27 @@ it('wires --types through init and create addon', () => {
     readFileSync(join(target, 'official/addons/hud/server/package.json'), 'utf8'),
   ) as { devDependencies: Record<string, string> };
   expect(hudPackage.devDependencies['@cybermp/server-types']).toBeDefined();
+});
+
+it('wires --browser and --no-browser through init', () => {
+  const target = realpathSync(mkdtempSync(join(tmpdir(), 'cybermp-cli-init-browser-')));
+  created.push(target);
+
+  const vue = run(['init', 'vue-project', '--browser=vue', '--no-install'], target);
+  expect(vue.status).toBe(0);
+  expect(
+    readFileSync(join(target, 'vue-project/addons/gamemode/browser/package.json'), 'utf8'),
+  ).toContain('"vue"');
+  expect(
+    readFileSync(join(target, 'vue-project/addons/gamemode/resource.toml'), 'utf8'),
+  ).toContain('cef_url');
+
+  const plain = run(['init', 'plain', '--no-browser', '--no-install'], target);
+  expect(plain.status).toBe(0);
+  expect(existsSync(join(target, 'plain/addons/gamemode/browser'))).toBe(false);
+  expect(
+    readFileSync(join(target, 'plain/addons/gamemode/resource.toml'), 'utf8'),
+  ).not.toContain('cef_url');
 });
 
 describe('cybermp usage errors', () => {

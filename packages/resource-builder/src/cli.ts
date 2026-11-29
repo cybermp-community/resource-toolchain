@@ -57,7 +57,7 @@ const EXIT_USAGE = 2;
 const USAGE = `cybermp: scaffold, build and check a CyberMP project
 
 Usage:
-  cybermp init [dir] [--template=<name>] [--types=<community|official>] [--pm=<pm>] [--no-install] [--no-lint] [--force]
+  cybermp init [dir] [--template=<name>] [--types=<community|official>] [--pm=<pm>] [--browser=<html|react|vue|svelte>|--no-browser] [--no-install] [--no-lint] [--force]
   cybermp create addon <name> [dir] [--realms=<client,server,shared,browser>] [--shared] [--browser=<html|react|vue|svelte>] [--types=<community|official|none>] [--no-install] [--pm=<pm>]
   cybermp build [dir] [--filter=<resource>] [--no-browser] [--no-redscripts]
   cybermp check [dir] [--no-redscripts]
@@ -109,11 +109,12 @@ Options:
                        subset of client, server, shared, browser; default
                        client,server.
   --shared             Include the shared realm (create).
-  --browser=<flavor>   Browser page flavor (create): html, react, vue or
+  --browser=<flavor>   Browser page flavor (init, create): html, react, vue or
                        svelte. Implies the browser realm; default html.
   --force              Scaffold into a non-empty directory (init).
   --filter=<resource>  Build only the named resource.
-  --no-browser         Skip the browser (CEF) build of local addons.
+  --no-browser         Leave the browser realm out (init), or skip the browser
+                       (CEF) build of local addons (build).
   --no-redscripts      Skip final_redscripts: build leaves it out, check accepts
                        a list without it.
   --first              Insert the addon first in addons.order.
@@ -166,7 +167,16 @@ interface Flags {
 
 /** Flags each command understands; anything else is a usage error. */
 const COMMAND_FLAGS: Record<string, ReadonlySet<keyof Flags>> = {
-  init: new Set(['template', 'types', 'pm', 'no-install', 'no-lint', 'force']),
+  init: new Set([
+    'template',
+    'types',
+    'pm',
+    'browser',
+    'no-browser',
+    'no-install',
+    'no-lint',
+    'force',
+  ]),
   create: new Set(['realms', 'shared', 'browser', 'types', 'no-install', 'pm']),
   // `watch` is listed only so `runBuild` can refuse it with its own message;
   // it is not a build option and is not advertised in the usage block.
@@ -291,6 +301,7 @@ async function runInit(args: string[], flags: Flags): Promise<void> {
     install: flags['no-install'] !== true,
     lint: flags['no-lint'] !== true,
     types: typesMode(flags),
+    browser: flags['no-browser'] === true ? false : browserFlavor(flags),
     force: flags.force === true,
   });
   process.stdout.write(initNextSteps(report));

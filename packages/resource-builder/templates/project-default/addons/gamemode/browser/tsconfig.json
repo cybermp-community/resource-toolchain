@@ -1,7 +1,0 @@
-{
-  "extends": "@cybermp-community/resource-builder/tsconfig.base.json",
-  "compilerOptions": {
-    "types": ["vite/client"]
-  },
-  "include": ["env.d.ts", "src/**/*.ts", "src/**/*.vue", "vite.config.ts"]
-}

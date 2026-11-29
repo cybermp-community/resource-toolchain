@@ -1,4 +1,4 @@
-import { ROUND_MESSAGE } from '../../shared/src/index.js';
+import { ROUND_MESSAGE } from '@__PROJECT_NAME__/gamemode-shared';
 
 console.log('[gamemode] server initialized');
 

@@ -1,0 +1,17 @@
+{
+  "name": "@__PROJECT_NAME__/gamemode-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@__PROJECT_NAME__/gamemode-shared": "__SHARED_DEP_SPEC__"
+  },
+  "devDependencies": {
+    "__SERVER_TYPES_PACKAGE__": "^__SERVER_TYPES_VERSION__",
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
+}

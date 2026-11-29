@@ -14,8 +14,9 @@
  * 2. the package manager, the template and the type versions are resolved;
  * 3. a target that exists is refused when it is not a directory or, unless
  *    `force`, when it holds anything at all;
- * 4. the tree is rendered, then the root `package.json` is adjusted for the
- *    package manager and the lint choice;
+ * 4. the tree is rendered, the selected browser flavor is materialized into
+ *    `addons/gamemode/browser` (or removed with `--no-browser`), then the root
+ *    `package.json` is adjusted for the package manager and the lint choice;
  * 5. `<pm> install` runs unless `install: false`.
  *
  * Steps 1–2 write nothing, and the target directory is not even created for a
@@ -37,7 +38,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   detectPackageManager,
   PACKAGE_MANAGERS,
@@ -45,6 +46,7 @@ import {
   type PackageManager,
 } from '../addons/sources/npm.js';
 import { BuilderError } from '../errors.js';
+import { renderBrowserFlavor, type BrowserFlavor } from '../scaffold/browser.js';
 import { renderTemplate } from '../scaffold/render.js';
 import {
   packageRoot,
@@ -54,6 +56,7 @@ import {
   type TypesMode,
   type TypedRealm,
 } from '../scaffold/types.js';
+import { WORKSPACE_PATTERNS } from '../scaffold/workspace.js';
 
 /** The template used when `--template` is not given. */
 export const DEFAULT_TEMPLATE = 'project-default';
@@ -67,8 +70,11 @@ const TEMPLATE_NAME = /^[a-z][a-z0-9-]*$/;
 /** A project name doubles as an npm package name (scoped addon names derive from it). */
 const PROJECT_NAME = /^[a-z0-9][a-z0-9._-]*$/;
 
-/** Workspace members: every addon and every browser app inside one. */
-const WORKSPACES = ['addons/*', 'addons/*/browser'];
+/** The browser realm `init` materializes when `--browser` names none. */
+const DEFAULT_BROWSER_FLAVOR: BrowserFlavor = 'html';
+
+/** Where the example addon's browser package is materialized. */
+const GAMEMODE_BROWSER_DIR = 'addons/gamemode/browser';
 
 /** Options of {@link initProject}. */
 export interface InitOptions {
@@ -87,6 +93,11 @@ export interface InitOptions {
    * `community` opts into the community packages, `none` into no package.
    */
   types?: TypesMode;
+  /**
+   * Browser realm: a flavor to materialize into `addons/gamemode/browser`, or
+   * `false` for no browser realm at all (`--no-browser`). Defaults to `html`.
+   */
+  browser?: BrowserFlavor | false;
   /** Render into a non-empty directory, overwriting the files the template names. */
   force?: boolean;
 }
@@ -129,10 +140,13 @@ export async function initProject(options: InitOptions): Promise<InitReport> {
   const packageManager = initPackageManager(target, options.pm);
   const template = templateDirectory(options.template ?? DEFAULT_TEMPLATE);
   const pins = resolveTypePins(TYPED_REALMS, options.types);
-  const vars = templateVars(name, packageManager, pins);
+  const browser = options.browser ?? DEFAULT_BROWSER_FLAVOR;
+  const managerVersion = probeVersion(packageManager);
+  const vars = templateVars(name, packageManager, managerVersion, pins, browser);
 
   await prepareTarget(target, options.force === true);
   await renderTemplate(template, target, vars);
+  await materializeBrowser(target, name, pins, browser);
   await finalizeProject(target, { packageManager, lint });
 
   if (installed) await runPackageManager(target, packageManager, ['install']);
@@ -307,8 +321,7 @@ function ownVersion(root: string): string | undefined {
  * written: the builder's own detector accepts either form, and the install
  * reports `pm.missing` with the real reason.
  */
-function packageManagerPin(pm: PackageManager): string {
-  const version = probeVersion(pm);
+function packageManagerPin(pm: PackageManager, version: string | undefined): string {
   return version === undefined ? pm : `${pm}@${version}`;
 }
 
@@ -338,18 +351,32 @@ function builderRange(root: string): string {
  * A project can be scaffolded with either published set and a realm can be left
  * untyped (`--types=none` on `create addon`), so the name and the version are
  * separate variables rather than one prefix applied to every declaration.
+ *
+ * Three values depend on the package manager `init` resolved: the pin, the
+ * recursive `typecheck` script, and the spec the client and server packages use
+ * to depend on the shared package. The browser lines are rendered away when no
+ * browser realm was selected, so the gamemode manifest carries no CEF entry a
+ * missing page would never satisfy.
  */
 function templateVars(
   name: string,
   packageManager: PackageManager,
+  managerVersion: string | undefined,
   pins: TypePins,
+  browser: BrowserFlavor | false,
 ): Record<string, string> {
   const root = packageRoot();
   const vars: Record<string, string> = {
     PROJECT_NAME: name,
     PACKAGE_MANAGER: packageManager,
-    PACKAGE_MANAGER_PIN: packageManagerPin(packageManager),
+    PACKAGE_MANAGER_PIN: packageManagerPin(packageManager, managerVersion),
     BUILDER_RANGE: builderRange(root),
+    TYPECHECK_SCRIPT: typecheckScript(packageManager, managerVersion),
+    SHARED_DEP_SPEC: sharedDependencySpec(packageManager),
+    BROWSER_CEF:
+      browser === false
+        ? ''
+        : '\ncef_url = "./browser/index.html"\nfile = ["./browser/**/*"]\n',
   };
 
   for (const [realm, pin] of pins) {
@@ -360,12 +387,111 @@ function templateVars(
 }
 
 /**
+ * The root `typecheck` script, in the form the manager recurses with.
+ *
+ * pnpm, npm and bun each name workspaces differently; yarn's form follows the
+ * major `init` pinned, because Classic and Berry spell it differently and the
+ * project's `packageManager` field is what later invocations honour. A yarn
+ * that did not answer `--version` is pinned as bare `yarn`, which Classic
+ * (and Corepack's default) understands, so the Classic form is written.
+ */
+function typecheckScript(
+  packageManager: PackageManager,
+  managerVersion: string | undefined,
+): string {
+  switch (packageManager) {
+    case 'pnpm':
+      return 'pnpm -r --if-present run typecheck';
+    case 'npm':
+      return 'npm run typecheck --workspaces --if-present';
+    case 'bun':
+      return "bun run --filter '*' typecheck";
+    case 'yarn':
+      return yarnMajor(managerVersion) >= 2
+        ? 'yarn workspaces foreach -A run typecheck'
+        : 'yarn workspaces run typecheck';
+  }
+}
+
+/** The detected yarn major; an unprobed or unparsable version is Classic. */
+function yarnMajor(version: string | undefined): number {
+  const major = Number.parseInt(version?.split('.')[0] ?? '', 10);
+  return Number.isNaN(major) ? 1 : major;
+}
+
+/**
+ * How a realm depends on the shared package.
+ *
+ * pnpm and bun link a workspace member with the `workspace:` protocol; npm
+ * does not understand it and yarn resolves the member by its matching version,
+ * so both take `*`.
+ */
+function sharedDependencySpec(packageManager: PackageManager): string {
+  return packageManager === 'pnpm' || packageManager === 'bun' ? 'workspace:*' : '*';
+}
+
+/**
+ * Write the browser realm `init` selected into `addons/gamemode/browser`.
+ *
+ * The browser page is a flavor tree of its own (`templates/browser/<flavor>`),
+ * not part of `project-default`: one project template renders every browser
+ * choice, and `--no-browser` removes the directory so a `--force` scaffold over
+ * an old one leaves no CEF page behind.
+ *
+ * Errors: `types.missing` when the browser pin was not resolved (it always is
+ * for `init`), the `init.template-*` codes from the flavor render, and
+ * `init.write`.
+ */
+async function materializeBrowser(
+  target: string,
+  projectName: string,
+  pins: TypePins,
+  browser: BrowserFlavor | false,
+): Promise<void> {
+  const dir = join(target, GAMEMODE_BROWSER_DIR);
+
+  if (browser === false) {
+    await rm(dir, { recursive: true, force: true }).catch((error: unknown) => {
+      throw new BuilderError(
+        'init.write',
+        `cannot remove \`${GAMEMODE_BROWSER_DIR}\`: ${errorMessage(error)}`,
+      );
+    });
+    return;
+  }
+
+  const pin = pins.get('browser');
+  if (pin === undefined) {
+    throw new BuilderError(
+      'types.missing',
+      'no browser type package was resolved for the browser realm',
+    );
+  }
+
+  const files = await renderBrowserFlavor(browser, {
+    BROWSER_PACKAGE_NAME: `@${projectName}/gamemode-browser`,
+    BROWSER_TYPES_PACKAGE: pin.name,
+    BROWSER_TYPES_VERSION: pin.version,
+  });
+
+  for (const [relative, text] of files) {
+    const file = join(dir, relative);
+    await mkdir(dirname(file), { recursive: true }).catch((error: unknown) => {
+      throw new BuilderError('init.write', `cannot write \`${file}\`: ${errorMessage(error)}`);
+    });
+    await writeFile(file, text).catch((error: unknown) => {
+      throw new BuilderError('init.write', `cannot write \`${file}\`: ${errorMessage(error)}`);
+    });
+  }
+}
+
+/**
  * Adjust the rendered tree for the package manager and the lint choice.
  *
- * Two template files are conditional and are simply not part of the project
- * when they do not apply; `package.json` gains `workspaces` for every manager
- * except pnpm (which reads `pnpm-workspace.yaml`) and loses the lint wiring when
- * `--no-lint` was passed.
+ * `pnpm-workspace.yaml` and `biome.json` are conditional and are simply not
+ * part of the project when they do not apply; `package.json` gains
+ * `workspaces` for every manager except pnpm (which reads the workspace file)
+ * and loses the lint wiring when `--no-lint` was passed.
  */
 async function finalizeProject(
   target: string,
@@ -404,7 +530,7 @@ async function rewriteManifest(
   }
 
   if (setup.packageManager !== 'pnpm') {
-    manifest['workspaces'] = [...WORKSPACES];
+    manifest['workspaces'] = [...WORKSPACE_PATTERNS];
   }
   if (!setup.lint) {
     dropTableEntry(manifest, 'scripts', 'lint');
