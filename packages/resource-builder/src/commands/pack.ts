@@ -973,11 +973,14 @@ async function assertOwnership(
     );
   }
   if (marker.format < PACK_FORMAT) {
+    const gap = marker.format === 2
+      ? 'which recorded its files but not the destination it belongs to'
+      : 'which did not record the files it generated';
     throw new BuilderError(
       'pack.legacy-output',
-      `\`${display}\` is pack output in format ${marker.format}, which did not record the files ` +
-        'it generated, so this builder cannot prove it owns the directory; move or remove it ' +
-        '(or pass another --out) and pack again',
+      `\`${display}\` is pack output in format ${marker.format}, ${gap}, so this builder ` +
+        'cannot prove it owns the directory; move or remove it (or pass another --out) ' +
+        'and pack again',
     );
   }
   if (marker.format !== PACK_FORMAT) {

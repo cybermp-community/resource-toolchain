@@ -663,14 +663,10 @@ interface BrowserUpdate {
  * Decide what the refresh may replace, retire and must keep, then stage every
  * replacement before touching the project.
  *
- * Ownership has three sources, strongest first: the recorded path + sha256,
- * an exact byte-for-byte match with the same path in the previous flavor's
- * template (a scaffold from before the record existed), and nothing. Only the
- * first two authorize a write or a removal. A file the user edited is kept;
- * on a same-flavor refresh it is simply skipped, while a flavor switch that
- * needs that path refuses with a clear `init.write` instead of overwriting it.
- * A path with no evidence that already exists is kept on a same-flavor refresh
- * and refused when it is a new path for the selected flavor.
+ * Ownership has two sources: the recorded path + sha256, and nothing. A
+ * scaffold from before the ownership record keeps every existing file: same
+ * paths are skipped on a same-flavor refresh, and a flavor switch that would
+ * need one refuses with `init.write` instead of overwriting it.
  */
 async function stageBrowserUpdate(
   target: string,
