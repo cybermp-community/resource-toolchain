@@ -11,47 +11,68 @@
  * 1. the addon is selected by resource name from {@link resolveProject}; a
  *    name that matches nothing is `pack.unknown-addon` and a prebuilt addon is
  *    `pack.not-source` (it is already in publishable shape);
- * 2. the package is assembled in `<workDir>/pack/.staging/<name>`: the
- *    manifest, every non-`browser/` `file` glob match (`.reds` sources and data
- *    assets included), then {@link buildLocalAddon} writes `client.js`,
- *    `server.js` and the built `browser/` directory into the same directory.
- *    Its `browser/` subtree is skipped when copying because the build supplies
- *    it, exactly as materialization treats a source addon;
+ * 2. the package is assembled in a unique staging directory beside the
+ *    destination: the manifest, every non-`browser/` `file` glob match (`.reds`
+ *    sources and data assets included), then {@link buildLocalAddon} writes
+ *    `client.js`, `server.js` and the built `browser/` directory into the same
+ *    directory. Its `browser/` subtree is skipped when copying because the
+ *    build supplies it, exactly as materialization treats a source addon;
  * 3. a distribution `package.json` is written at the package root: the addon's
  *    own name/version/description (description omitted when absent), `type:
  *    module`, `cybermp: { resource, requires?, build: false }` and a `files`
- *    array holding every produced path — so npm cannot drop a file the
- *    manifest references. No `private`, no `scripts`, no dependencies: the
- *    package is data, not a workspace;
- * 4. the assembled tree is checked twice: the builder-side coverage check
- *    (every manifest-referenced path is in `files` and exists on disk) and
- *    {@link validateAddon} with `kind: 'prebuilt'`, the same verdict an
- *    installing project gets;
- * 5. only then is the staging directory moved to `<workDir>/pack/<name>` (or
- *    the `--out` directory), and the `.staging` parent removed once it is
- *    empty. `--dry-run` stops before the move, reports what would be written
- *    and removes staging the same way.
+ *    array holding every produced path. No `private`, no `scripts` and no
+ *    dependencies: the package is data, not a workspace;
+ * 4. the assembled tree is checked against the built stage: every script,
+ *    `cef_url` and `file` entry must resolve to a produced regular file,
+ *    including `browser/` output, and a glob that matches nothing is an error
+ *    rather than a dropped warning. Then {@link validateAddon} runs with
+ *    `kind: 'prebuilt'`, the same verdict an installing project gets;
+ * 5. `--tarball` produces the archive from that stage and verifies it before
+ *    anything is swapped: npm's own dry-run file list is compared with the
+ *    distribution `files`, and the real archive is listed (never extracted) so
+ *    an always-ignored file such as `.npmrc` cannot produce a package that
+ *    claims to be complete but is not;
+ * 6. only then is a dedicated `.cybermp-pack.json` marker written and the
+ *    staging directory moved to `<workDir>/pack/<name>` (or the `--out`
+ *    directory). A previous output at the destination is renamed aside, not
+ *    deleted; it is restored if the swap fails and removed only after the new
+ *    package is in place.
+ *
+ * A destination may only be replaced when it carries the marker with a
+ * supported `format` and the same `addon` name. The project root, the source
+ * addon, its realm directories, any parent of the source addon, and any path
+ * that resolves to one of them through a symlink are refused. The destination
+ * itself may not be a symlink, so a destructive move never follows one. No
+ * recursive removal of a destination is performed.
  *
  * The staging directory shares nothing with a build: no `resourcesDir`, no
  * `server.toml`, no `built.json` registry and no `.addons.json` record is read
  * or written. One write does land outside the pack output: the browser build
  * runs the addon's own browser command in `addons/<name>/browser` and leaves
  * its `dist` directory there, exactly as `cybermp build` does — `--dry-run`
- * runs it too. Everything else `pack` writes, its package output included,
- * stays under `<workDir>/pack` (or the `--out` destination).
+ * runs it too.
  *
  * Errors keep stable `area.reason` codes: `pack.unknown-addon`,
  * `pack.not-source`, `pack.no-manifest`, `pack.read`, `pack.missing` (a
- * manifest path absent from the assembled tree), `pack.bad-out`,
- * `pack.out-exists`, `pack.move`, `pack.tarball`, plus `manifest.*` from the
- * manifest parser, `build.*` from the local build, the validator's own codes
- * on a rejected package, and `pm.missing` / `pm.failed` from `--tarball`.
+ * manifest path absent from the assembled tree), `pack.empty-pattern` (a
+ * `file` glob with no regular-file match), `pack.reserved-path` (a manifest
+ * entry naming pack metadata), `pack.bad-out`, `pack.out-exists`,
+ * `pack.move`, `pack.tarball`, plus `manifest.*` from the manifest parser,
+ * `build.*` from the local build, the validator's own codes on a rejected
+ * package, and `pm.missing` / `pm.failed` from `--tarball`.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+} from 'node:fs';
 import {
   copyFile,
-  cp,
   mkdir,
+  mkdtemp,
   readFile,
   readdir,
   rename,
@@ -60,7 +81,15 @@ import {
   stat,
   writeFile,
 } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 import {
   filePatterns,
   isRemoteCefUrl,
@@ -70,15 +99,25 @@ import {
   validateAddon,
   type ResourceManifest,
 } from '@cybermp-community/addon';
+import { list } from 'tar';
 import { expandFilePattern, isFileMatch, manifestPath } from '../addons/files.js';
 import { MANIFEST_FILENAME } from '../addons/materialize.js';
 import { detectPackageManager, runPackageManager } from '../addons/sources/npm.js';
-import type { ResolvedAddon } from '../addons/types.js';
+import { ADDON_REALMS, type ResolvedAddon } from '../addons/types.js';
 import { buildLocalAddon } from '../build/local.js';
 import type { ProjectConfig } from '../config.js';
 import { BuilderError, invalidAddonError } from '../errors.js';
 import type { ProgressReporter } from '../progress.js';
 import { resolveProject } from '../project.js';
+
+/** The dedicated proof that a directory is previous `pack` output. */
+const PACK_MARKER = '.cybermp-pack.json';
+
+/** The only marker layout this version knows how to replace. */
+const PACK_FORMAT = 1;
+
+/** `package.json` is distribution metadata, never shippable addon content. */
+const PACKAGE_JSON = 'package.json';
 
 /** Options of {@link packAddon}, mirroring the `pack` flags. */
 export interface PackOptions {
@@ -96,6 +135,8 @@ export interface PackOptions {
   tarball?: boolean;
   /** Assemble, validate and print, but write no output directory. */
   dryRun?: boolean;
+  /** Stream the real tarball command's output to stderr. */
+  verbose?: boolean;
   /** Optional reporter for the assemble/validate/tarball stages. */
   progress?: ProgressReporter;
 }
@@ -120,8 +161,9 @@ export interface PackReport {
  * Pack the source addon `addonName` of the project at `root`.
  *
  * `progress` receives the same kind of stage lines a build does. A failure
- * leaves no staging directory and no destination: the move is the last step,
- * so a rejected package never replaces a previous one.
+ * leaves no staging directory and, unless a previous destination could not be
+ * restored, no change to the destination: the swap is the last step, so a
+ * rejected package never replaces a previous one.
  */
 export async function packAddon(
   root: string,
@@ -161,29 +203,37 @@ async function runPack(
   }
 
   const packRoot = join(config.workDir, 'pack');
-  const stagingRoot = join(packRoot, '.staging');
-  const staging = join(stagingRoot, addon.name);
   const destination =
     options.out === undefined ? join(packRoot, addon.name) : resolve(config.root, options.out);
 
-  await assertDestinationSafe(config, destination);
+  const target = assertDestinationSafe(config, addon, destination);
 
-  progress?.stage(`packing ${addon.name}: assemble`);
-  await rm(staging, { recursive: true, force: true });
+  const destinationParent = dirname(target);
+  await mkdir(destinationParent, { recursive: true });
+  // A unique sibling keeps the final rename on the destination's filesystem and
+  // stops a concurrent pack from sharing (and deleting) another one's stage.
+  const stagingRoot = await mkdtemp(
+    join(destinationParent, '.cybermp-pack-staging-'),
+  );
+  const staging = join(stagingRoot, addon.name);
 
   try {
+    progress?.stage(`packing ${addon.name}: assemble`);
     await mkdir(staging, { recursive: true });
-    const manifest = await copyManifestAndFiles(addon, staging);
+    const manifest = await copyManifestAndFiles(addon, staging, [stagingRoot, target]);
     await buildLocalAddon(addon, stagingRoot, config, {
       progress: options.progress,
       label: addon.name,
     });
 
     const files = await listFiles(staging);
-    const packageJson = distributionPackage(addon, files, options.name);
-    await writeFile(join(staging, 'package.json'), `${JSON.stringify(packageJson, null, 2)}\n`);
-
+    // Coverage runs against the built stage and before the distribution
+    // package.json exists: neither pack metadata nor its marker may stand in
+    // for an input file the addon forgot to ship.
     await checkManifestCoverage(addon, manifest, staging, files);
+
+    const packageJson = distributionPackage(addon, files, options.name);
+    await writeFile(join(staging, PACKAGE_JSON), `${JSON.stringify(packageJson, null, 2)}\n`);
 
     progress?.stage(`packing ${addon.name}: validate`);
     const validation = await validateAddon(staging, { kind: 'prebuilt' });
@@ -192,25 +242,35 @@ async function runPack(
     }
 
     if (options.dryRun === true) {
-      await clearStaging(staging, stagingRoot);
       progress?.done(`would pack ${addon.name} (${files.length} files)`);
       return { dir: destination, files, packageJson };
     }
 
-    await publish(staging, destination);
-    await pruneStagingRoot(stagingRoot);
-
-    const report: PackReport = { dir: destination, files, packageJson };
+    let tarball: string | undefined;
     if (options.tarball === true) {
       progress?.stage(`packing ${addon.name}: tarball`);
-      report.tarball = await packTarball(destination, config, packageJson);
+      const name = await packTarball(staging, stagingRoot, config, packageJson, files, options);
+      tarball = join(destination, name);
     }
 
+    // The marker is written only after every check has passed: a partial or
+    // rejected stage must never claim ownership of a directory.
+    await writeMarker(staging, addon);
+    // Recheck immediately before the move: another pack (or anything else)
+    // may have changed the destination while this one was assembling.
+    if (assertDestinationSafe(config, addon, destination) !== target) {
+      throw new BuilderError('pack.bad-out', `\`${destination}\` changed location while packing`);
+    }
+    await publish(staging, target, addon.name);
+
+    const report: PackReport = { dir: destination, files, packageJson };
+    if (tarball !== undefined) report.tarball = tarball;
     progress?.done(`packed ${addon.name} into ${destination}`);
     return report;
-  } catch (error) {
-    await rm(staging, { recursive: true, force: true });
-    throw error;
+  } finally {
+    // Only this pack's unique staging root is removed; the destination is
+    // never recursively removed, here or anywhere else.
+    await rm(stagingRoot, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
@@ -223,10 +283,15 @@ async function runPack(
  * glob swept up, broken links) are skipped like materialization does. The
  * manifest text is copied verbatim: project overrides belong to a build, not
  * to the distributable package.
+ *
+ * The distribution `package.json` and the pack marker are reserved: a manifest
+ * that names them is refused, so package metadata can never be mistaken for
+ * addon content or overwrite the input the author meant to ship.
  */
 async function copyManifestAndFiles(
   addon: ResolvedAddon,
   staging: string,
+  outputPaths: readonly string[],
 ): Promise<ResourceManifest> {
   const text = await readManifestText(addon);
   const manifest = parseManifest(text);
@@ -234,6 +299,11 @@ async function copyManifestAndFiles(
 
   for (const pattern of filePatterns(manifest)) {
     for (const match of expandFilePattern(addon.dir, pattern, 'pack')) {
+      // A custom output inside the addon is not source content.
+      if (outputPaths.some((path) => isInside(path, match.real))) continue;
+      if (isReservedPath(match.path)) {
+        throw reservedPath(addon, pattern, match.path);
+      }
       if (isBrowserPath(match.path) || !isFileMatch(match)) continue;
       const target = join(staging, ...match.path.split('/'));
       await mkdir(dirname(target), { recursive: true });
@@ -313,11 +383,11 @@ function readRootManifest(addon: ResolvedAddon): RootManifest {
   const dir = addon.dir;
   let text: string;
   try {
-    text = readFileSync(join(dir, 'package.json'), 'utf8');
+    text = readFileSync(join(dir, PACKAGE_JSON), 'utf8');
   } catch (error) {
     throw new BuilderError(
       'pack.read',
-      `cannot read \`package.json\` of \`${dir}\`: ${errorMessage(error)}`,
+      `cannot read \`${PACKAGE_JSON}\` of \`${dir}\`: ${errorMessage(error)}`,
     );
   }
   let parsed: unknown;
@@ -326,7 +396,7 @@ function readRootManifest(addon: ResolvedAddon): RootManifest {
   } catch (error) {
     throw new BuilderError(
       'pack.read',
-      `invalid \`package.json\` of \`${dir}\`: ${errorMessage(error)}`,
+      `invalid \`${PACKAGE_JSON}\` of \`${dir}\`: ${errorMessage(error)}`,
     );
   }
 
@@ -342,14 +412,15 @@ function readRootManifest(addon: ResolvedAddon): RootManifest {
 }
 
 /**
- * The builder-side pack check: every path `resource.toml` names must be in the
- * produced `files` list and exist in the assembled tree.
+ * The builder-side pack check: every path `resource.toml` names must exist as a
+ * produced regular file in the assembled stage.
  *
- * The validator's own path pass runs on the same tree, but it only needs the
- * paths to exist; publishing additionally needs them inside `files`, because a
- * file that is present locally and absent from the tarball is the failure mode
- * `pack` exists to prevent. `browser/` glob matches are skipped for the same
- * reason they are not copied: the built page is what ships.
+ * Patterns are expanded against the stage, not the source addon, so a
+ * `browser/**` glob sees the built page and a missing source file cannot be
+ * mistaken for an output the build happened to produce. A literal that exists
+ * and a glob that matches at least one regular file are both required: the
+ * prebuilt validator treats an empty pattern as a warning, and `pack` is the
+ * place where that warning would become an incomplete package.
  */
 async function checkManifestCoverage(
   addon: ResolvedAddon,
@@ -383,10 +454,242 @@ async function checkManifestCoverage(
   }
 
   for (const pattern of filePatterns(manifest)) {
-    for (const match of expandFilePattern(addon.dir, pattern, 'pack')) {
-      if (isBrowserPath(match.path) || !isFileMatch(match)) continue;
+    const matches = expandFilePattern(staging, pattern, 'pack');
+    const regular = matches.filter(isFileMatch);
+
+    if (regular.length === 0) {
+      if (!isGlobPattern(pattern)) {
+        throw new BuilderError(
+          'pack.missing',
+          `\`file = ${JSON.stringify(pattern)}\` of addon \`${addon.name}\` is a literal path ` +
+            `with no regular file in the packed package`,
+        );
+      }
+      throw new BuilderError(
+        'pack.empty-pattern',
+        `\`file = ${JSON.stringify(pattern)}\` of addon \`${addon.name}\` matches no regular ` +
+          'files in the packed package; a package must not silently drop the assets it declares',
+      );
+    }
+
+    for (const match of regular) {
       await require(match.path, `file = ${JSON.stringify(pattern)} (matched \`${match.path}\`)`);
     }
+  }
+}
+
+/**
+ * Produce and verify the tarball from `staging`, returning its file name.
+ *
+ * The archive is written to a unique temporary directory, not into the
+ * assembled tree, so an addon that legitimately ships a `.tgz` and an archive
+ * name that collides with it cannot confuse which file the package manager
+ * wrote. Verification uses `tar.list` (no extraction): npm's dry-run list is
+ * compared with every expected distribution file, and the real archive's
+ * members are compared the same way for every manager.
+ */
+async function packTarball(
+  staging: string,
+  stagingRoot: string,
+  config: ProjectConfig,
+  packageJson: Record<string, unknown>,
+  files: readonly string[],
+  options: PackOptions,
+): Promise<string> {
+  const pm = detectPackageManager(config.root);
+  const expected = [...files, PACKAGE_JSON].sort(compareStrings);
+
+  const artifactDir = await mkdtemp(join(stagingRoot, '.tarball-'));
+  try {
+    if (pm === 'npm') {
+      const dryRun = await runPackageManager(staging, 'npm', ['pack', '--json', '--dry-run']);
+      const listed = parseNpmPackJson(dryRun.stdout);
+      assertSameFiles(listed, expected, '`npm pack --dry-run`');
+    }
+
+    const destinationFlag = pm === 'npm' || pm === 'pnpm';
+    const before = destinationFlag ? undefined : new Set(readdirSync(staging));
+    const args = destinationFlag
+      ? ['pack', `--pack-destination=${relative(staging, artifactDir)}`]
+      : ['pack'];
+    const progress = options.verbose === true ? options.progress : undefined;
+    await runPackageManager(staging, pm, args, {
+      verbose: options.verbose,
+      progress,
+    });
+
+    let archive: string;
+    if (destinationFlag) {
+      const produced = readdirSync(artifactDir).filter((entry) => entry.endsWith('.tgz'));
+      const only = produced[0];
+      if (produced.length !== 1 || only === undefined) {
+        throw new BuilderError(
+          'pack.tarball',
+          `\`${pm} pack\` wrote ${produced.length} tarballs in \`${artifactDir}\`; expected one`,
+        );
+      }
+      archive = join(artifactDir, only);
+    } else {
+      const produced = readdirSync(staging).filter(
+        (entry) => entry.endsWith('.tgz') && before?.has(entry) !== true,
+      );
+      const only = produced[0];
+      if (produced.length !== 1 || only === undefined) {
+        throw new BuilderError(
+          'pack.tarball',
+          `\`${pm} pack\` wrote ${produced.length} new tarballs in \`${staging}\`; expected one`,
+        );
+      }
+      archive = join(staging, only);
+    }
+
+    const name = basename(archive);
+    const members = await archiveMembers(archive);
+    assertSameFiles(members, expected, `tarball \`${name}\``);
+
+    if (files.includes(name)) {
+      throw new BuilderError(
+        'pack.tarball',
+        `the tarball name \`${name}\` collides with a packaged file; rerun with a different ` +
+          '`--name` or version',
+      );
+    }
+
+    // Joining the stage before the swap keeps the CLI's "tarball lives next to
+    // the package" contract and leaves both files in the same atomic move.
+    if (archive !== join(staging, name)) await rename(archive, join(staging, name));
+    return name;
+  } finally {
+    await rm(artifactDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/**
+ * File paths from `npm pack --json` output.
+ *
+ * npm writes a one-element JSON array whose `files` entries carry relative
+ * paths; a warning on stdout would make JSON.parse fail, so the array is
+ * extracted explicitly and a malformed answer is a `pack.tarball` failure
+ * rather than a silently skipped check.
+ */
+function parseNpmPackJson(stdout: string): string[] {
+  const start = stdout.indexOf('[');
+  const end = stdout.lastIndexOf(']');
+  if (start < 0 || end <= start) {
+    throw new BuilderError(
+      'pack.tarball',
+      `\`npm pack --dry-run\` did not report its file list: ${preview(stdout)}`,
+    );
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout.slice(start, end + 1));
+  } catch (error) {
+    throw new BuilderError(
+      'pack.tarball',
+      `cannot parse \`npm pack --dry-run\` output: ${errorMessage(error)}`,
+    );
+  }
+
+  if (!Array.isArray(parsed) || parsed.length !== 1 || !isRecord(parsed[0])) {
+    throw new BuilderError('pack.tarball', '`npm pack --dry-run` returned an unexpected result');
+  }
+  const entries = parsed[0]['files'];
+  if (!Array.isArray(entries)) {
+    throw new BuilderError('pack.tarball', '`npm pack --dry-run` returned no file list');
+  }
+
+  const paths: string[] = [];
+  for (const entry of entries) {
+    if (!isRecord(entry) || typeof entry['path'] !== 'string') {
+      throw new BuilderError('pack.tarball', '`npm pack --dry-run` returned an invalid file entry');
+    }
+    paths.push(entry['path']);
+  }
+  return paths.sort(compareStrings);
+}
+
+/** Compare an archive's regular-file members with the expected distribution. */
+async function archiveMembers(file: string): Promise<string[]> {
+  const members: string[] = [];
+  try {
+    await list({
+      file,
+      onReadEntry: (entry) => {
+        if (entry.type !== 'File') return;
+        members.push(normalizeArchivePath(entry.path));
+      },
+    });
+  } catch (error) {
+    throw new BuilderError(
+      'pack.tarball',
+      `cannot read the tarball \`${file}\`: ${errorMessage(error)}`,
+    );
+  }
+  return members.sort(compareStrings);
+}
+
+/** Fail unless `actual` is exactly `expected`; both are sorted path lists. */
+function assertSameFiles(actual: readonly string[], expected: readonly string[], context: string): void {
+  const got = new Set(actual);
+  const want = new Set(expected);
+  const missing = expected.filter((path) => !got.has(path));
+  const extra = actual.filter((path) => !want.has(path));
+  if (missing.length === 0 && extra.length === 0) return;
+
+  const details: string[] = [];
+  if (missing.length > 0) details.push(`missing ${missing.join(', ')}`);
+  if (extra.length > 0) details.push(`unexpected ${extra.join(', ')}`);
+  throw new BuilderError(
+    'pack.tarball',
+    `${context} does not match the distribution files: ${details.join('; ')}`,
+  );
+}
+
+/** Archive members may carry npm's `package/` prefix; the distribution does not. */
+function normalizeArchivePath(path: string): string {
+  return path.startsWith('package/') ? path.slice('package/'.length) : path;
+}
+
+/** The marker that proves a destination is previous pack output. */
+interface PackMarker {
+  format: number;
+  addon: string;
+  version: string;
+}
+
+/** Write the marker after validation; it is not part of the published files. */
+async function writeMarker(staging: string, addon: ResolvedAddon): Promise<void> {
+  const marker: PackMarker = {
+    format: PACK_FORMAT,
+    addon: addon.name,
+    version: addon.version,
+  };
+  await writeFile(join(staging, PACK_MARKER), `${JSON.stringify(marker, null, 2)}\n`, { flag: 'wx' });
+}
+
+/**
+ * Read the ownership marker of `dir`, or `undefined` when it is missing,
+ * malformed, or reached through anything but a real directory and regular file.
+ */
+function readPackMarker(dir: string): PackMarker | undefined {
+  try {
+    if (!lstatSync(dir).isDirectory()) return undefined;
+    const file = join(dir, PACK_MARKER);
+    if (!lstatSync(file).isFile()) return undefined;
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    if (!isRecord(parsed)) return undefined;
+    const format = parsed['format'];
+    const addon = parsed['addon'];
+    const version = parsed['version'];
+    if (typeof format !== 'number' || typeof addon !== 'string' || typeof version !== 'string') {
+      return undefined;
+    }
+    if (version === '') return undefined;
+    return { format, addon, version };
+  } catch {
+    return undefined;
   }
 }
 
@@ -401,7 +704,7 @@ async function listFiles(root: string): Promise<string[]> {
       const path = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
       if (entry.isDirectory()) {
         await walk(path);
-      } else if (entry.isFile() && path !== 'package.json') {
+      } else if (entry.isFile() && path !== PACKAGE_JSON) {
         files.push(path);
       }
     }
@@ -412,135 +715,263 @@ async function listFiles(root: string): Promise<string[]> {
 }
 
 /**
- * Refuse a destination that could destroy the project or a hand-managed tree.
+ * Refuse a destination that could destroy the project, an addon source or a
+ * hand-managed tree.
  *
- * The project root and any directory containing it are off limits (moving the
- * package there would replace the project itself). An existing directory is
- * replaced only when it looks like a package (has a `package.json`, which every
- * pack writes), so a mistyped `--out` cannot delete an unrelated directory.
+ * Ownership is the marker, not the presence of a `package.json`: any directory
+ * can have one. A destination that resolves to the project root, the source
+ * addon, one of its realm directories, or any parent of the source addon is
+ * refused through both its lexical path and its real path, so a symlink alias
+ * cannot defeat the check. The destination itself may not be a symlink.
  */
-async function assertDestinationSafe(config: ProjectConfig, destination: string): Promise<void> {
+function assertDestinationSafe(
+  config: ProjectConfig,
+  addon: ResolvedAddon,
+  destination: string,
+): string {
   const target = resolve(destination);
+  const info = lstatOrUndefined(target);
+  if (info?.isSymbolicLink() === true) {
+    throw new BuilderError(
+      'pack.bad-out',
+      `\`${destination}\` is a symbolic link; choose a real directory for --out`,
+    );
+  }
+  if (info !== undefined && !info.isDirectory()) {
+    throw new BuilderError('pack.bad-out', `\`${destination}\` exists and is not a directory`);
+  }
 
-  if (target === config.root || isInside(target, config.root)) {
+  const targetCanon = canonicalPath(target, destination);
+  const rootCanon = canonicalPath(config.root, config.root);
+  const addonCanon = canonicalPath(addon.dir, addon.dir);
+
+  if (targetCanon === rootCanon || isInside(targetCanon, rootCanon)) {
     throw new BuilderError(
       'pack.bad-out',
       `\`${destination}\` is the project root or contains it; ` +
-        'choose a directory outside the project',
+        'choose a directory that does not replace the project',
     );
   }
 
-  let info;
-  try {
-    info = await stat(target);
-  } catch (error) {
-    if (isErrno(error, 'ENOENT')) return;
+  if (isInside(targetCanon, addonCanon)) {
     throw new BuilderError(
       'pack.bad-out',
-      `cannot inspect \`${destination}\`: ${errorMessage(error)}`,
+      `\`${destination}\` is the source addon \`${addon.name}\` or contains it; ` +
+        'pack output must not replace its input',
     );
   }
 
-  if (!info.isDirectory()) {
-    throw new BuilderError('pack.bad-out', `\`${destination}\` exists and is not a directory`);
+  for (const realm of ADDON_REALMS) {
+    const realmDir = join(addon.dir, realm);
+    const realmCanon = canonicalPath(realmDir, realmDir);
+    if (isInside(realmCanon, targetCanon) || isInside(targetCanon, realmCanon)) {
+      throw new BuilderError(
+        'pack.bad-out',
+        `\`${destination}\` overlaps the source realm directory \`${realmDir}\`; ` +
+          'pack output must not replace its input',
+      );
+    }
   }
-  if (!existsSync(join(target, 'package.json'))) {
+
+  if (info === undefined) return targetCanon;
+
+  const marker = readPackMarker(target);
+  if (marker === undefined) {
     throw new BuilderError(
       'pack.out-exists',
-      `\`${destination}\` exists and is not a package directory (no package.json); ` +
+      `\`${destination}\` exists but is not previous pack output (no ${PACK_MARKER} marker); ` +
         'move it or pass another --out',
     );
   }
-}
-
-/**
- * Remove the pack's staging tree and the `.staging` parent it leaves empty.
- *
- * The parent is shared by every pack of the run, so it is only removed when
- * nothing else is in it; an error path (another addon still assembling) keeps
- * it. The destination itself is never touched here.
- */
-async function clearStaging(staging: string, stagingRoot: string): Promise<void> {
-  await rm(staging, { recursive: true, force: true });
-  await pruneStagingRoot(stagingRoot);
-}
-
-/** Drop an empty `.staging` directory; another pack's tree (or none) is left alone. */
-async function pruneStagingRoot(stagingRoot: string): Promise<void> {
-  try {
-    await rmdir(stagingRoot);
-  } catch (error) {
-    // ENOENT: already gone. ENOTEMPTY: another pack is still assembling.
-    if (isErrno(error, 'ENOENT') || isErrno(error, 'ENOTEMPTY')) return;
+  if (marker.format !== PACK_FORMAT) {
     throw new BuilderError(
-      'pack.move',
-      `cannot remove the staging directory \`${stagingRoot}\`: ${errorMessage(error)}`,
+      'pack.out-exists',
+      `\`${destination}\` is pack output in format ${marker.format}; ` +
+        `this builder replaces format ${PACK_FORMAT} only`,
     );
   }
-}
-
-/** Move the assembled tree into place, removing a previous package first. */
-async function publish(staging: string, destination: string): Promise<void> {
-  await mkdir(dirname(destination), { recursive: true });
-  await rm(destination, { recursive: true, force: true });
-
-  try {
-    await rename(staging, destination);
-  } catch (error) {
-    // A destination on another filesystem cannot be renamed into; copy and
-    // drop the staging tree instead, so the result is the same either way.
-    if (!isErrno(error, 'EXDEV')) {
-      throw new BuilderError(
-        'pack.move',
-        `cannot move the packed addon to \`${destination}\`: ${errorMessage(error)}`,
-      );
-    }
-    await cp(staging, destination, { recursive: true });
-    await rm(staging, { recursive: true, force: true });
+  if (marker.addon !== addon.name) {
+    throw new BuilderError(
+      'pack.out-exists',
+      `\`${destination}\` is pack output of addon \`${marker.addon}\`, not \`${addon.name}\`; ` +
+        'pass another --out',
+    );
   }
+  return targetCanon;
 }
 
 /**
- * Run `<pm> pack` in the destination and return the tarball it wrote.
+ * Move the assembled tree into place without deleting the previous output
+ * first.
  *
- * The expected name is npm's own convention (`@scope/pkg` → `scope-pkg-<v>.tgz`).
- * A package manager that names it differently is still accepted when it left
- * exactly one `.tgz` behind; anything else is `pack.tarball`, never a silently
- * missing path.
+ * An existing destination is renamed to a unique sibling. Its marker is read
+ * again at that new path: if a concurrent writer replaced it between the guard
+ * and this rename, the directory is restored and the pack fails instead of
+ * deleting something it does not own. The backup is removed only after the new
+ * tree is in place; if the swap or a restore fails, the backup is kept and its
+ * path is reported.
  */
-async function packTarball(
-  destination: string,
-  config: ProjectConfig,
-  packageJson: Record<string, unknown>,
-): Promise<string> {
-  const pm = detectPackageManager(config.root);
-  await runPackageManager(destination, pm, ['pack']);
+async function publish(staging: string, destination: string, addonName: string): Promise<void> {
+  const backup = uniqueSibling(destination, 'backup');
+  let previousMoved = false;
 
-  const expected = tarballName(
-    String(packageJson['name'] ?? ''),
-    String(packageJson['version'] ?? ''),
-  );
-  const file = join(destination, expected);
-  if (await isFile(file)) return file;
+  if (lstatOrUndefined(destination) !== undefined) {
+    try {
+      await rename(destination, backup);
+      previousMoved = true;
+    } catch (error) {
+      if (!isErrno(error, 'ENOENT')) {
+        throw new BuilderError(
+          'pack.move',
+          `cannot move the previous package at \`${destination}\` aside: ${errorMessage(error)}`,
+        );
+      }
+    }
+  }
 
-  const candidates = (await readdir(destination)).filter((entry) => entry.endsWith('.tgz'));
-  if (candidates.length === 1) return join(destination, candidates[0] as string);
+  if (previousMoved) {
+    const marker = readPackMarker(backup);
+    if (marker === undefined || marker.format !== PACK_FORMAT || marker.addon !== addonName) {
+      const restored = await restore(backup, destination);
+      if (!restored) {
+        throw new BuilderError(
+          'pack.out-exists',
+          `\`${destination}\` changed while packing and is not owned by addon ` +
+            `\`${addonName}\`; its previous contents are kept at \`${backup}\``,
+        );
+      }
+      throw new BuilderError(
+        'pack.out-exists',
+        `\`${destination}\` changed while packing and is not owned by addon \`${addonName}\`; ` +
+          'it was left untouched',
+      );
+    }
+  }
 
+  try {
+    await renameIntoVacant(staging, destination);
+  } catch (error) {
+    let kept = '';
+    if (previousMoved) {
+      const restored = await restore(backup, destination);
+      if (!restored) kept = `; the previous package is kept at \`${backup}\``;
+    }
+    throw new BuilderError(
+      'pack.move',
+      `cannot move the packed addon to \`${destination}\`: ${errorMessage(error)}${kept}`,
+    );
+  }
+
+  if (previousMoved) {
+    // Only after the new package is in place is the owned previous output
+    // disposable. A cleanup failure leaves it recoverable rather than turning a
+    // successful pack into an error.
+    await rm(backup, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/** Restore a renamed-aside destination; false when something now occupies it. */
+async function restore(backup: string, destination: string): Promise<boolean> {
+  try {
+    await renameIntoVacant(backup, destination);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Do not let POSIX rename silently replace a newly occupied empty directory. */
+async function renameIntoVacant(from: string, to: string): Promise<void> {
+  // Windows cannot rename a directory over another directory, even if empty.
+  if (process.platform === 'win32') {
+    await rename(from, to);
+    return;
+  }
+
+  // mkdir is exclusive: if anyone else has created the destination, leave it
+  // alone. A successful rename replaces only the empty directory we reserved.
+  await mkdir(to);
+  const reserved = lstatOrUndefined(to);
+  try {
+    await rename(from, to);
+  } catch (error) {
+    const current = lstatOrUndefined(to);
+    if (reserved !== undefined && current?.dev === reserved.dev && current.ino === reserved.ino) {
+      await rmdir(to).catch(() => undefined);
+    }
+    throw error;
+  }
+}
+
+/** A unique non-existent path beside `destination`, for the renamed backup. */
+function uniqueSibling(destination: string, kind: string): string {
+  const parent = dirname(destination);
+  const base = basename(destination);
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const candidate = join(parent, `.${base}.${kind}-${randomUUID()}`);
+    if (!existsSync(candidate)) return candidate;
+  }
   throw new BuilderError(
-    'pack.tarball',
-    `\`${pm} pack\` did not produce \`${expected}\` in \`${destination}\``,
+    'pack.move',
+    `cannot reserve a unique ${kind} path beside \`${destination}\``,
   );
 }
 
-/** npm's tarball name for a package: the scope separator becomes a dash. */
-function tarballName(name: string, version: string): string {
-  const base = name.startsWith('@') ? name.slice(1) : name;
-  return `${base.replace(/\//g, '-')}-${version}.tgz`;
+/**
+ * Resolve a path to its real location, tolerating components that do not exist
+ * yet: the nearest existing ancestor is resolved through every symlink and the
+ * remaining names are appended. A destination that is an alias of a protected
+ * source therefore compares equal to that source.
+ */
+function canonicalPath(path: string, display: string): string {
+  const absolute = resolve(path);
+  try {
+    return realpathSync(absolute);
+  } catch (error) {
+    if (!isErrno(error, 'ENOENT') && !isErrno(error, 'ENOTDIR')) {
+      throw new BuilderError(
+        'pack.bad-out',
+        `cannot resolve \`${display}\`: ${errorMessage(error)}`,
+      );
+    }
+    const parent = dirname(absolute);
+    if (parent === absolute) return absolute;
+    return join(canonicalPath(parent, display), basename(absolute));
+  }
+}
+
+/** `lstat` without following the final component; undefined when absent. */
+function lstatOrUndefined(path: string): ReturnType<typeof lstatSync> | undefined {
+  try {
+    return lstatSync(path);
+  } catch (error) {
+    if (isErrno(error, 'ENOENT') || isErrno(error, 'ENOTDIR')) return undefined;
+    throw error;
+  }
 }
 
 /** True when `path` is the `browser` directory or lies inside it. */
 function isBrowserPath(path: string): boolean {
   return path === 'browser' || path.startsWith('browser/');
+}
+
+/**
+ * True when a manifest path names pack metadata. Compared case-insensitively:
+ * on a case-insensitive filesystem `Package.json` is the distribution manifest
+ * even though the path differs by case.
+ */
+function isReservedPath(path: string): boolean {
+  const lower = path.toLowerCase();
+  return lower === PACKAGE_JSON || lower === PACK_MARKER.toLowerCase();
+}
+
+/**
+ * True when a `file` pattern contains glob syntax; a literal gets a different
+ * diagnostic because "typo in a path" is not the same problem as "pattern
+ * matched nothing".
+ */
+function isGlobPattern(pattern: string): boolean {
+  return /[*?[\]{}()!]/.test(pattern);
 }
 
 /** True when `target` is `root` or a descendant of it. */
@@ -555,6 +986,20 @@ async function isFile(path: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** A short single-line quote of a command's output for a diagnostic. */
+function preview(text: string): string {
+  const trimmed = text.trim().replace(/\s+/g, ' ');
+  return trimmed === '' ? 'no output' : trimmed.slice(0, 300);
+}
+
+function reservedPath(addon: ResolvedAddon, pattern: string, path: string): BuilderError {
+  return new BuilderError(
+    'pack.reserved-path',
+    `\`file = ${JSON.stringify(pattern)}\` of addon \`${addon.name}\` matches \`${path}\`, ` +
+      'which is pack metadata; remove it from resource.toml',
+  );
 }
 
 /** `a, b` for the error message of an unknown addon; `none` when empty. */

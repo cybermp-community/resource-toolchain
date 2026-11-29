@@ -52,6 +52,13 @@ export interface ProgressReporter {
   done(text: string): void;
   /** Abandon the current stage: end the live line, write no completion. */
   fail(): void;
+  /**
+   * Write one diagnostic line without disturbing the live line: it ends the
+   * current frame, writes the line at column zero, then redraws the frame.
+   * The optional hook is absent when progress is off; callers can write
+   * explicitly requested diagnostics directly to stderr in that case.
+   */
+  trace?(text: string): void;
 }
 
 /** Minimum gap between two live byte updates. */
@@ -132,6 +139,9 @@ function plainReporter(stream: ProgressStream): ProgressReporter {
       label = '';
       milestone = 0;
     },
+    trace(text) {
+      line(text);
+    },
   };
 }
 
@@ -140,12 +150,14 @@ function liveReporter(stream: ProgressStream): ProgressReporter {
   let label = '';
   let open = false;
   let width = 0;
+  let current = '';
   let lastUpdateAt = Number.NEGATIVE_INFINITY;
 
   /** Redraw the line, padding over any longer frame it replaces. */
   const draw = (text: string): void => {
     const padded = text.length >= width ? text : text + ' '.repeat(width - text.length);
     width = text.length;
+    current = text;
     open = true;
     stream.write(`\r${padded}`);
   };
@@ -181,6 +193,7 @@ function liveReporter(stream: ProgressStream): ProgressReporter {
       label = '';
       open = false;
       width = 0;
+      current = '';
     },
     fail() {
       // Only a line that is actually open needs terminating; an untouched
@@ -189,6 +202,17 @@ function liveReporter(stream: ProgressStream): ProgressReporter {
       label = '';
       open = false;
       width = 0;
+      current = '';
+    },
+    trace(text) {
+      // A live frame shares the stream with the diagnostic: finish the frame,
+      // write the line on its own, then restore the frame underneath it.
+      const restore = open ? current : undefined;
+      if (open) stream.write('\n');
+      stream.write(`${text}\n`);
+      open = false;
+      width = 0;
+      if (restore !== undefined) draw(restore);
     },
   };
 }

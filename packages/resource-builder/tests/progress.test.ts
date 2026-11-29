@@ -90,6 +90,13 @@ describe('progress modes', () => {
     expect(stream.text).toBe('unpacking linux\n');
   });
 
+  it('plain mode writes a traced child line verbatim', () => {
+    const stream = memoryStream();
+    createProgress('plain', asStream(stream)).trace?.('npm notice packed');
+
+    expect(stream.text).toBe('npm notice packed\n');
+  });
+
   it('off mode writes nothing', () => {
     const stream = memoryStream();
     const p = createProgress('off', asStream(stream));
@@ -170,6 +177,17 @@ describe('live (auto) mode', () => {
     createProgress('auto', asStream(stream)).fail();
 
     expect(stream.text).toBe('');
+  });
+
+  it('trace() ends and redraws the live line around a child diagnostic', () => {
+    const stream = memoryStream(true);
+    const p = createProgress('auto', asStream(stream));
+    p.stage('packing hud');
+    const afterStage = stream.text.length;
+
+    p.trace?.('npm notice packed');
+
+    expect(stream.text.slice(afterStage)).toBe('\nnpm notice packed\n\rpacking hud');
   });
 
   it('emits no ANSI escapes with NO_COLOR set', () => {

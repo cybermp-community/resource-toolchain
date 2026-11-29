@@ -33,6 +33,7 @@ import {
   validateAddon,
 } from '@cybermp-community/addon';
 import { BuilderError, invalidAddonError } from '../../errors.js';
+import type { ProgressReporter } from '../../progress.js';
 import type { ResolvedAddon } from '../types.js';
 import type { NpmAddonSpec } from './spec.js';
 
@@ -51,6 +52,17 @@ export interface NpmAddonOptions {
 export interface RunPackageManagerOptions {
   /** Stream the child's stdout and stderr to stderr as it arrives. */
   verbose?: boolean;
+  /**
+   * Write streamed diagnostics through this reporter instead of `stderr`
+   * directly, so a live progress line is ended and restored around each line.
+   */
+  progress?: ProgressReporter;
+}
+
+/** Captured output of a finished package-manager run. */
+export interface RunPackageManagerResult {
+  stdout: string;
+  stderr: string;
 }
 
 /** Where a dependency the add replaced was declared. */
@@ -245,34 +257,47 @@ export async function runPackageManager(
   pm: PackageManager,
   args: readonly string[],
   options: RunPackageManagerOptions = {},
-): Promise<void> {
+): Promise<RunPackageManagerResult> {
   const verbose = options.verbose === true;
   const windows = process.platform === 'win32';
   const command = [pm, ...args].join(' ');
-  const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
-    (resolveRun, rejectRun) => {
-      const child = windows
-        ? spawn([pm, ...args.map(quoteForCmd)].join(' '), {
-            cwd: root,
-            env: process.env,
-            shell: true,
-          })
-        : spawn(pm, [...args], { cwd: root, env: process.env });
-      let stdout = '';
-      let stderr = '';
+  const writeLine = (line: string): void => {
+    if (options.progress?.trace !== undefined) options.progress.trace(line);
+    else process.stderr.write(`${line}\n`);
+  };
+  const result = await new Promise<{
+    code: number | null;
+    stdout: string;
+    stderr: string;
+  }>((resolveRun, rejectRun) => {
+    const child = windows
+      ? spawn([pm, ...args.map(quoteForCmd)].join(' '), {
+          cwd: root,
+          env: process.env,
+          shell: true,
+        })
+      : spawn(pm, [...args], { cwd: root, env: process.env });
+    let stdout = '';
+    let stderr = '';
+    const outLines = verbose ? lineWriter(writeLine) : undefined;
+    const errLines = verbose ? lineWriter(writeLine) : undefined;
 
-      child.stdout?.on('data', (chunk: Buffer) => {
-        stdout += chunk.toString();
-        if (verbose) process.stderr.write(chunk);
-      });
-      child.stderr?.on('data', (chunk: Buffer) => {
-        stderr += chunk.toString();
-        if (verbose) process.stderr.write(chunk);
-      });
-      child.once('error', rejectRun);
-      child.once('close', (code) => resolveRun({ code, stdout, stderr }));
-    },
-  ).catch((error: unknown) => {
+    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+      stdout += chunk;
+      outLines?.write(chunk);
+    });
+    child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+      stderr += chunk;
+      errLines?.write(chunk);
+    });
+    child.once('error', rejectRun);
+    child.once('close', (code) => {
+      // A child that ends without a trailing newline still wrote a line.
+      outLines?.flush();
+      errLines?.flush();
+      resolveRun({ code, stdout, stderr });
+    });
+  }).catch((error: unknown) => {
     throw new BuilderError(
       'pm.missing',
       `cannot run \`${pm}\`: ${errorMessage(error)}; install it or pass --pm`,
@@ -290,6 +315,46 @@ export async function runPackageManager(
       `\`${command}\` ${status}` + (detail === '' ? '' : `:\n${detail}`),
     );
   }
+
+  return { stdout: result.stdout, stderr: result.stderr };
+}
+
+/**
+ * Split a child stream into lines before handing them to `write`.
+ *
+ * Chunks are arbitrary: a package manager can write half a line, then the rest
+ * with the next chunk. Forwarding each chunk verbatim would leave a diagnostic
+ * glued to a progress frame (or two lines merged); buffering here keeps every
+ * forwarded line whole. `flush` emits a final partial line, which is common for
+ * a prompt or a warning written without a trailing newline.
+ */
+function lineWriter(write: (line: string) => void): {
+  write(chunk: string): void;
+  flush(): void;
+} {
+  let partial = '';
+  return {
+    write(chunk) {
+      partial += chunk;
+      let newline = partial.indexOf('\n');
+      while (newline >= 0) {
+        const line = stripCarriageReturn(partial.slice(0, newline));
+        partial = partial.slice(newline + 1);
+        write(line);
+        newline = partial.indexOf('\n');
+      }
+    },
+    flush() {
+      if (partial === '') return;
+      const line = stripCarriageReturn(partial);
+      partial = '';
+      write(line);
+    },
+  };
+}
+
+function stripCarriageReturn(line: string): string {
+  return line.endsWith('\r') ? line.slice(0, -1) : line;
 }
 
 /**

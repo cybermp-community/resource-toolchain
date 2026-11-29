@@ -715,6 +715,7 @@ async function runPack(args: string[], flags: Flags): Promise<void> {
       name: flags.name,
       tarball: flags.tarball === true,
       dryRun: flags['dry-run'] === true,
+      verbose: flags.verbose === true,
       progress,
     });
 

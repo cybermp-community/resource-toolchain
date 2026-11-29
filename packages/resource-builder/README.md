@@ -338,8 +338,8 @@ pnpm exec cybermp pack hud              # -> .cybermp/pack/hud
 npm publish .cybermp/pack/hud           # or: pnpm publish <dir>
 ```
 
-The package is assembled in `<workDir>/pack/.staging/<name>` and moved to
-`<workDir>/pack/<name>` only after it passes validation:
+The package is assembled in a unique staging directory beside the destination
+and moved to `<workDir>/pack/<name>` only after it passes validation:
 
 1. `resource.toml` is copied verbatim and every `file` glob match is copied with
    its relative path (`.reds` sources and data assets included). For a source
@@ -350,11 +350,24 @@ The package is assembled in `<workDir>/pack/.staging/<name>` and moved to
 3. A distribution `package.json` is written: the addon root's name, version and
    description (omitted when absent), `type: "module"`, no `private`, no
    `scripts` and no dependencies, the `cybermp` marker with `build: false` and
-   `requires` when the addon has any, and `files` — every produced path — so npm
-   cannot drop a file the manifest references.
-4. The tree is validated with the same prebuilt pass an installing project
-   runs, plus a builder-side check that every manifest-referenced path is in
-   `files` and exists. A failure removes staging and leaves no output.
+   `requires` when the addon has any, and `files` — every produced content path.
+4. Every manifest-referenced script, `cef_url` and `file` entry is resolved
+   against the built stage, so a missing literal or a glob that matches no
+   regular file (including `browser/**` output) is an error. The tree then runs
+   the same prebuilt pass an installing project uses. A failure removes staging
+   and leaves the previous output untouched.
+5. `--tarball` produces the archive before the swap and verifies it: npm's own
+   dry-run file list must match the distribution `files`, and the real archive's
+   members are listed (never extracted) for every package manager. A file npm
+   always ignores, such as `.npmrc`, therefore fails the pack instead of
+   producing a package that claims to be complete.
+
+A packed directory carries a dedicated `.cybermp-pack.json` marker
+(`format`, `addon`, `version`). `--out` replaces only a directory with a valid
+marker for the same addon; an unmarked directory, the project root, the source
+addon, its realm directories and its parents are refused. The previous output
+is renamed aside, restored if the swap fails, and removed only after the new
+package is in place — no destination is ever deleted recursively.
 
 `pack` writes its package output under `<workDir>/pack/<name>` (or `--out`)
 and nothing else in the project: `resources/`, `server.toml`,
@@ -365,10 +378,11 @@ in `addons/<name>/browser` and leaves that command's `dist` directory there
 
 | Flag | Effect |
 | --- | --- |
-| `--out=<dir>` | Write the package directory there instead of `<workDir>/pack/<name>`. An existing directory is replaced only when it holds a `package.json`, so a typo cannot delete an unrelated tree. |
+| `--out=<dir>` | Write the package directory there instead of `<workDir>/pack/<name>`. Only previous pack output marked for the same addon is replaced; an unmarked directory is refused. |
 | `--name=<package>` | npm name of the packed package (default: the addon root's own name). |
 | `--dry-run` | Print the file list and the distribution `package.json`; no package directory is written, but the browser build still runs and updates the addon's `browser/dist`, exactly as `cybermp build` does. |
-| `--tarball` | Run the project's package manager's `pack` in the destination and print the tarball it wrote. |
+| `--tarball` | Run the project's package manager's `pack`, verify the archive against the distribution files and print the tarball it wrote. |
+| `--verbose` | Stream the real tarball command's output to stderr, one clean line at a time. |
 
 Only a source addon can be packed (`pack.not-source` otherwise); an addon name
 that matches nothing is `pack.unknown-addon`. The packed package is published

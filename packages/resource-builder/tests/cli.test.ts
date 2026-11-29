@@ -17,11 +17,13 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ensureProjectRealmPackages } from './fixtures/realmLayout.js';
+import { writeFakeBinary } from './fixtures/fakeBinary.js';
 
 const CLI = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const PROJECT_BASIC = fileURLToPath(new URL('./fixtures/project-basic', import.meta.url));
@@ -49,8 +51,8 @@ function copyProject(label: string): string {
 }
 
 /** Run the CLI with `args`; `cwd` lets a test rely on the directory default. */
-function run(args: string[], cwd?: string) {
-  return spawnSync('node', [CLI, ...args], { encoding: 'utf8', cwd });
+function run(args: string[], cwd?: string, env: NodeJS.ProcessEnv = process.env) {
+  return spawnSync('node', [CLI, ...args], { encoding: 'utf8', cwd, env });
 }
 
 /**
@@ -423,6 +425,75 @@ describe('cybermp pack', () => {
 
     expect(r.status).toBe(2);
     expect(r.stderr).toContain('--dry-run');
+  });
+
+  it('exits 1 and leaves an unrelated directory untouched', () => {
+    const dir = copyProject('pack-unowned');
+    const out = join(dir, 'unrelated');
+    mkdirSync(out, { recursive: true });
+    writeFileSync(join(out, 'package.json'), '{"name":"unrelated"}\n');
+    writeFileSync(join(out, 'keep.txt'), 'keep me\n');
+
+    const r = run(['pack', 'hud', '--out=unrelated'], dir);
+
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('pack.out-exists');
+    expect(readFileSync(join(out, 'keep.txt'), 'utf8')).toBe('keep me\n');
+    expect(existsSync(join(out, 'client.js'))).toBe(false);
+  });
+
+  it('exits 1 and leaves the source addon untouched when --out names it', () => {
+    const dir = copyProject('pack-source');
+    const addon = join(dir, 'addons', 'hud');
+
+    const r = run(['pack', 'hud', '--out=addons/hud'], dir);
+
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('pack.bad-out');
+    expect(existsSync(join(addon, 'resource.toml'))).toBe(true);
+    expect(existsSync(join(addon, 'client', 'src', 'index.ts'))).toBe(true);
+  });
+
+  it.each(['--progress=auto', '--progress=plain', '--quiet'])('streams verbose tarball output with %s', (progressFlag) => {
+    const dir = copyProject('pack-verbose');
+    const bin = join(dir, 'bin');
+    const tarPath = createRequire(import.meta.url).resolve('tar');
+    writeFakeBinary(
+      bin,
+      'npm',
+      `const fs = require('node:fs');
+const path = require('node:path');
+const { c } = require(${JSON.stringify(tarPath)});
+const args = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const files = [...pkg.files, 'package.json'];
+const name = String(pkg.name).replace(/^@/, '').replace('/', '-') + '-' + pkg.version + '.tgz';
+if (args.includes('--dry-run')) {
+  process.stderr.write('shim-dry-out\\n');
+  process.stdout.write(JSON.stringify([{ files: files.map((file) => ({ path: file, size: 1, mode: 420 })), filename: name }]));
+  process.exit(0);
+}
+process.stdout.write('shim-pack-out\\n');
+process.stderr.write('shim-pack-err');
+const destination = args.find((arg) => arg.startsWith('--pack-destination='));
+const out = destination === undefined ? '.' : destination.slice('--pack-destination='.length);
+c({ gzip: true, file: path.join(out, name), cwd: process.cwd() }, files);
+`,
+    );
+
+    const env = {
+      ...process.env,
+      PATH: `${bin}${delimiter}${process.env.PATH ?? ''}`,
+    };
+    const r = run(['pack', 'hud', '--tarball', '--verbose', progressFlag], dir, env);
+
+    expect(r.status).toBe(0);
+    expect(r.stdout).toMatch(
+      /^packed hud into .* \(tarball .*cybermp-fixtures-hud-1\.1\.0\.tgz\)\n$/,
+    );
+    expect(r.stderr).toContain('shim-pack-out\n');
+    expect(r.stderr).toContain('shim-pack-err\n');
+    expect(r.stderr).not.toContain('shim-dry-out');
   });
 });
 
