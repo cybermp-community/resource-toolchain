@@ -267,11 +267,6 @@ page files are kept and listed, missing ones are added, and a flavor switch that
 would overwrite one stops with `init.write`. An omitted browser option keeps the
 existing recognized choice.
 
-At commit `474b5c0`, a legacy browser scaffold without an inventory could
-also refresh or retire files that matched the shipped template byte for byte.
-Unmatched files were kept and reported. The current builder no longer treats
-those template matches as proof of ownership.
-
 The root scripts are:
 
 | Script | Command |
@@ -411,11 +406,6 @@ That includes aliases to protected paths; the destination itself cannot be a
 symlink either. The previous output is renamed aside, restored if the swap
 fails, and removed only after the new package is in place; the destination is
 never deleted recursively.
-
-Commit `474b5c0` used format 2: it checked the same file inventory but did
-not record `out`. It already refused format 1 (`pack.legacy-output`) because
-that format had no inventory. To repack an older output with the current
-builder, move the old directory aside or choose a new `--out`.
 
 `pack` writes its package output under `<workDir>/pack/<name>` (or `--out`)
 and nothing else in the project: `resources/`, `server.toml`,
