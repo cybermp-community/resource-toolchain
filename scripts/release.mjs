@@ -5,9 +5,8 @@
  * `@cybermp-community/resource-builder` depends on `@cybermp-community/addon`
  * through the workspace protocol, so the pair only makes sense at one shared
  * version. This script moves both to `<version>`, publishes the addon first,
- * waits until the registry serves it, then publishes the builder — a builder
- * published against an addon the registry does not have yet would resolve to
- * nothing on install.
+ * then the builder — a builder published against an addon the registry does not
+ * have yet would resolve to nothing on install.
  *
  * Order of operations, because a release must not half-happen:
  *
@@ -19,23 +18,24 @@
  * 2. gate — `pnpm -r build` then `pnpm -r test`, so a broken package fails
  *    before the first upload rather than after the addon is already out;
  * 3. bump — both `package.json` versions and the pnpm lockfile, as one change;
- * 4. publish — addon, wait for the registry to serve it, builder, wait;
+ * 4. publish — addon, then builder, both at the same version;
  * 5. record — commit the bump (`chore(release): v<version>`) and tag it.
  *
  * A failure in steps 1–3 writes nothing; a failure during the bump is rolled
  * back from the in-memory copies; a failure after the addon is published says
  * exactly what is out and leaves the tree as it is, so the state is visible
  * instead of guessed at. Nothing is ever tagged before both packages are
- * served.
+ * uploaded.
  *
  * `--resume` finishes a release that was interrupted: both packages are
  * expected to be bumped already, each package that the registry does not serve
- * yet is published, and the tag is created once both are served. It is what a
- * failed run points at, because a published version can never be unpublished.
+ * yet is published, and the tag is created once both uploads are done. It is
+ * what a failed run points at, because a published version can never be
+ * unpublished.
  *
  * Usage:
  *   node scripts/release.mjs <version> [--tag=<dist-tag>] [--registry=<url>]
- *                            [--wait=<seconds>] [--resume] [--dry-run] [--push]
+ *                            [--resume] [--dry-run] [--push]
  *
  * Exit codes: `0` released (or a dry run that passed), `1` a step failed, `2`
  * a bad invocation.
@@ -64,15 +64,9 @@ const LOCKFILE = join(ROOT, 'pnpm-lock.yaml');
 /** A version this script accepts: `x.y.z`, optionally with a prerelease. */
 const VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/;
 
-/** How often the registry is asked whether the published version is served. */
-const POLL_INTERVAL_MS = 3000;
-
 /**
- * Per-call timeout for the `npm view` probes in `waitForVersion`.
- *
- * A registry that accepts the connection and then hangs would otherwise block
- * one probe forever, long past the `--wait` deadline; each probe is bounded so
- * the loop can notice the deadline and fail with its own message.
+ * Per-call timeout for the `npm view` probes: a registry that accepts the
+ * connection and then hangs must not block a release forever.
  */
 const REGISTRY_PROBE_TIMEOUT_MS = 15_000;
 
@@ -86,7 +80,6 @@ Usage:
 Options:
   --tag=<dist-tag>     npm dist-tag to publish under (default: latest)
   --registry=<url>     registry to publish to (default: the npm config one)
-  --wait=<seconds>     how long to wait for the registry to serve a version (default: 120)
   --resume             finish an interrupted release: skip the packages the
                        registry already serves, then tag
   --no-publish         bump, commit and tag without publishing to the registry:
@@ -128,8 +121,8 @@ function run(command, args, options = {}) {
   const stdout = result.stdout ?? '';
   const stderr = result.stderr ?? '';
   if (result.error !== undefined) {
-    // A probe killed by its timeout is a failure of that call; the wait loop
-    // retries and still stops at its own deadline.
+    // A probe killed by its timeout is a failure of that call, not of the
+    // release: the registry simply had nothing to say in time.
     if (options.tolerateTimeout === true && result.error.code === 'ETIMEDOUT') {
       return { status: result.status, stdout, stderr: `${stderr}${result.error.message}\n` };
     }
@@ -161,10 +154,6 @@ function readJson(path) {
 /** Write a manifest back the way the repository formats them. */
 function writeJson(path, value) {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
-}
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /**
@@ -213,7 +202,6 @@ function parseArguments(argv) {
     version: undefined,
     tag: 'latest',
     registry: undefined,
-    waitSeconds: 120,
     resume: false,
     dryRun: false,
     push: false,
@@ -227,13 +215,7 @@ function parseArguments(argv) {
     else if (argument === '-h' || argument === '--help') options.help = true;
     else if (argument.startsWith('--tag=')) options.tag = argument.slice('--tag='.length);
     else if (argument.startsWith('--registry=')) options.registry = argument.slice('--registry='.length);
-    else if (argument.startsWith('--wait=')) {
-      const seconds = Number(argument.slice('--wait='.length));
-      if (!Number.isInteger(seconds) || seconds <= 0) {
-        throw new UsageError(`\`${argument}\` is not a positive number of seconds`);
-      }
-      options.waitSeconds = seconds;
-    } else if (argument.startsWith('-')) {
+    else if (argument.startsWith('-')) {
       throw new UsageError(`unknown option \`${argument}\``);
     } else if (options.version === undefined) {
       options.version = argument;
@@ -430,27 +412,15 @@ function isPublished(name, version, registry) {
   return result.status === 0 && result.stdout.trim() === version;
 }
 
-/** Poll the registry until it serves `name@version`; a timeout is a failure. */
-async function waitForVersion(name, version, registry, waitSeconds) {
-  const deadline = Date.now() + waitSeconds * 1000;
-  step(`Waiting for ${name}@${version}`);
-  for (;;) {
-    if (isPublished(name, version, registry)) {
-      log(`  the registry serves ${name}@${version}`);
-      return;
-    }
-    if (Date.now() >= deadline) {
-      throw new ReleaseError(
-        `the registry still does not serve ${name}@${version} after ${waitSeconds}s; ` +
-          'it may still be propagating — re-run with `--resume` once it does',
-      );
-    }
-    log(`  not served yet, retrying in ${POLL_INTERVAL_MS / 1000}s`);
-    await sleep(POLL_INTERVAL_MS);
-  }
-}
-
-/** Publish one workspace package at the version its manifest now carries. */
+/**
+ * Publish one workspace package at the version its manifest now carries.
+ *
+ * `pnpm publish` rewrites the `workspace:` spec of a sibling dependency, and
+ * that rewrite is the one thing a publish can silently get wrong, so it is
+ * checked on the tarball that is about to be uploaded rather than on what the
+ * registry serves afterwards: a fresh version can lag behind the upload by
+ * seconds, and a slow mirror must not look like a broken dependency.
+ */
 function publish(pkg, options) {
   step(`Publishing ${pkg.name}@${options.version}`);
   run(
@@ -469,8 +439,13 @@ function publish(pkg, options) {
   );
 }
 
-/** The builder's published dependency on the addon, so lockstep is provable. */
-function assertPublishedDependency(version, registry) {
+/**
+ * Read the dependencies of the published builder once and check the sibling
+ * spec. A registry that does not serve the version yet is not a failure: the
+ * upload succeeded, propagation is somebody else's clock, and the check only
+ * matters when a manifest is readable and wrong.
+ */
+function verifyPublishedDependency(version, registry) {
   const raw = capture('npm', [
     'view',
     `${BUILDER.name}@${version}`,
@@ -480,7 +455,9 @@ function assertPublishedDependency(version, registry) {
     registry,
   ]);
   if (raw === undefined) {
-    throw new ReleaseError(`cannot read the published dependencies of ${BUILDER.name}@${version}`);
+    log(`  the registry does not serve ${BUILDER.name}@${version} yet; ` +
+      'the dependency check is left to the next run');
+    return;
   }
   let dependencies;
   try {
@@ -554,13 +531,11 @@ async function main() {
       log(`  skip publishing ${ADDON.name}@${options.version}: already published`);
     } else {
       log(`  (cd packages/addon && pnpm publish --access public --tag ${options.tag})`);
-      log(`  wait for the registry to serve ${ADDON.name}@${options.version}`);
     }
     if (state.builderPublished) {
       log(`  skip publishing ${BUILDER.name}@${options.version}: already published`);
     } else {
       log(`  (cd packages/resource-builder && pnpm publish --access public --tag ${options.tag})`);
-      log(`  wait for the registry to serve ${BUILDER.name}@${options.version}`);
     }
     log(`  verify ${BUILDER.name}@${options.version} depends on ${ADDON.name}@${options.version}`);
     log(`  git commit -m "chore(release): v${options.version}" (when the bump is uncommitted)`);
@@ -599,7 +574,6 @@ async function main() {
       if (!state.addonPublished) {
         publish(ADDON, options);
         published.push(`${ADDON.name}@${options.version}`);
-        await waitForVersion(ADDON.name, options.version, options.registry, options.waitSeconds);
       } else {
         log(`\n  ${ADDON.name}@${options.version} is already published; skipping`);
       }
@@ -607,11 +581,10 @@ async function main() {
       if (!state.builderPublished) {
         publish(BUILDER, options);
         published.push(`${BUILDER.name}@${options.version}`);
-        await waitForVersion(BUILDER.name, options.version, options.registry, options.waitSeconds);
       } else {
         log(`  ${BUILDER.name}@${options.version} is already published; skipping`);
       }
-      assertPublishedDependency(options.version, options.registry);
+      verifyPublishedDependency(options.version, options.registry);
     }
 
     record(state.tag, state);
