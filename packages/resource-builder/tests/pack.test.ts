@@ -454,7 +454,7 @@ const name = String(pkg.name).replace(/^@/, '').replace('/', '-') + '-' + pkg.ve
 
 if (args.includes('--dry-run')) {
   process.stderr.write('shim-dry-out\\n');
-  process.stdout.write(JSON.stringify([{ files: files.map((file) => ({ path: file, size: 1, mode: 420 })), filename: name }]));
+  process.stdout.write(JSON.stringify({ [pkg.name]: { files: files.map((file) => ({ path: file, size: 1, mode: 420 })), filename: name } }));
   process.exit(0);
 }
 

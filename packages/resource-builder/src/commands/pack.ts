@@ -568,15 +568,15 @@ async function packTarball(
 /**
  * File paths from `npm pack --json` output.
  *
- * npm writes a one-element JSON array whose `files` entries carry relative
- * paths; a warning on stdout would make JSON.parse fail, so the array is
- * extracted explicitly and a malformed answer is a `pack.tarball` failure
- * rather than a silently skipped check.
+ * npm 11 and older print a one-element JSON array; npm 12 prints an object
+ * keyed by package name. Both forms carry `files` entries with relative paths.
+ * Warnings on stdout would break a naive parse, so the first complete JSON
+ * value is extracted explicitly and a malformed answer is a `pack.tarball`
+ * failure rather than a silently skipped check.
  */
 function parseNpmPackJson(stdout: string): string[] {
-  const start = stdout.indexOf('[');
-  const end = stdout.lastIndexOf(']');
-  if (start < 0 || end <= start) {
+  const json = extractJsonValue(stdout);
+  if (json === undefined) {
     throw new BuilderError(
       'pack.tarball',
       `\`npm pack --dry-run\` did not report its file list: ${preview(stdout)}`,
@@ -585,7 +585,7 @@ function parseNpmPackJson(stdout: string): string[] {
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(stdout.slice(start, end + 1));
+    parsed = JSON.parse(json);
   } catch (error) {
     throw new BuilderError(
       'pack.tarball',
@@ -593,10 +593,8 @@ function parseNpmPackJson(stdout: string): string[] {
     );
   }
 
-  if (!Array.isArray(parsed) || parsed.length !== 1 || !isRecord(parsed[0])) {
-    throw new BuilderError('pack.tarball', '`npm pack --dry-run` returned an unexpected result');
-  }
-  const entries = parsed[0]['files'];
+  const report = unwrapPackReport(parsed);
+  const entries = report['files'];
   if (!Array.isArray(entries)) {
     throw new BuilderError('pack.tarball', '`npm pack --dry-run` returned no file list');
   }
@@ -609,6 +607,50 @@ function parseNpmPackJson(stdout: string): string[] {
     paths.push(entry['path']);
   }
   return paths.sort(compareStrings);
+}
+
+/** Extract the first complete JSON object or array from noisy stdout. */
+function extractJsonValue(text: string): string | undefined {
+  const candidates = [text.indexOf('{'), text.indexOf('[')].filter((index) => index >= 0);
+  if (candidates.length === 0) return undefined;
+  const start = Math.min(...candidates);
+  const open = text[start];
+  const close = open === '{' ? '}' : ']';
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let index = start; index < text.length; index += 1) {
+    const char = text[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      continue;
+    }
+    if (char === open) depth += 1;
+    else if (char === close) {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, index + 1);
+    }
+  }
+  return undefined;
+}
+
+/** Normalize the npm 11 array and the npm 12 name-keyed object to one report. */
+function unwrapPackReport(parsed: unknown): Record<string, unknown> {
+  if (Array.isArray(parsed)) {
+    if (parsed.length === 1 && isRecord(parsed[0])) return parsed[0];
+  } else if (isRecord(parsed)) {
+    if (Array.isArray(parsed['files'])) return parsed;
+    const values = Object.values(parsed);
+    if (values.length === 1 && isRecord(values[0])) return values[0];
+  }
+  throw new BuilderError('pack.tarball', '`npm pack --dry-run` returned an unexpected result');
 }
 
 /** Compare an archive's regular-file members with the expected distribution. */
