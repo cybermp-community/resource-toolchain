@@ -62,6 +62,16 @@ describe('addPatternsToPnpmWorkspace', () => {
     expect(out.split('\r\n')).toHaveLength(text.split('\r\n').length + 1);
     expect(out).not.toMatch(/[^\r]\n/);
   });
+
+  it('turns an empty flow list into a block list', () => {
+    const out = addPatternsToPnpmWorkspace(
+      'packages: []\n\nallowBuilds:\n  esbuild: true\n',
+      ['addons/*'],
+    );
+    expect(out.startsWith('packages:\n')).toBe(true);
+    expect(out).toContain('  - "addons/*"');
+    expect(out).toContain('allowBuilds:');
+  });
 });
 
 describe('ensureWorkspacePatterns', () => {
@@ -76,6 +86,33 @@ describe('ensureWorkspacePatterns', () => {
     expect(added).toEqual(['addons/*/client', 'addons/*/server', 'addons/*/shared']);
 
     const text = read(root, 'pnpm-workspace.yaml');
+    for (const pattern of WORKSPACE_PATTERNS) {
+      expect(text.match(new RegExp(`- "${pattern.replace(/\*/g, '\\*')}"`, 'g'))).toHaveLength(1);
+    }
+    expect(text).toContain('allowBuilds:\n  esbuild: true');
+
+    expect(await ensureWorkspacePatterns(root, 'pnpm')).toEqual([]);
+    expect(read(root, 'pnpm-workspace.yaml')).toBe(text);
+  });
+
+  it('keeps extra globs from a flow-style packages list', async () => {
+    const root = project();
+    writeFileSync(
+      join(root, 'pnpm-workspace.yaml'),
+      'packages: ["addons/*", "my-plugin/*"]\n\nallowBuilds:\n  esbuild: true\n',
+    );
+
+    const added = await ensureWorkspacePatterns(root, 'pnpm');
+    expect(added).toEqual([
+      'addons/*/browser',
+      'addons/*/client',
+      'addons/*/server',
+      'addons/*/shared',
+    ]);
+
+    const text = read(root, 'pnpm-workspace.yaml');
+    expect(text).toContain('  - "addons/*"');
+    expect(text).toContain('  - "my-plugin/*"');
     for (const pattern of WORKSPACE_PATTERNS) {
       expect(text.match(new RegExp(`- "${pattern.replace(/\*/g, '\\*')}"`, 'g'))).toHaveLength(1);
     }

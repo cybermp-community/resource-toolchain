@@ -46,10 +46,13 @@ const DEFAULT_INDENT = '  ';
  *
  * The sequence ends at the next top-level key or EOF, and the new entries are
  * inserted right after its last entry, keeping any comments and blank lines
- * that follow. When the file has no `packages:` key the sequence is created at
- * the top, because pnpm ignores globs written after another top-level key.
- * The text is returned unchanged when every pattern is already listed, and an
- * input pattern that already appears is not duplicated.
+ * that follow. A flow sequence (`packages: ["addons/*"]`) is parsed and kept —
+ * extra globs the project listed are never dropped — and rendered as a block
+ * list so the missing entries can be appended. When the file has no
+ * `packages:` key the sequence is created at the top, because pnpm ignores
+ * globs written after another top-level key. The text is returned unchanged
+ * when every pattern is already listed, and an input pattern that already
+ * appears is not duplicated.
  */
 export function addPatternsToPnpmWorkspace(
   text: string,
@@ -65,16 +68,22 @@ export function addPatternsToPnpmWorkspace(
     return [...block, '', ...lines].join(eol);
   }
 
+  const headerLine = lines[header] ?? '';
+  const inline = headerLine.slice(headerLine.indexOf(':') + 1).trim();
+  if (inline.startsWith('[')) {
+    return appendToFlowSequence(lines, header, patterns, eol);
+  }
+  if (inline !== '' && !inline.startsWith('#')) {
+    throw new BuilderError(
+      'workspace.bad-type',
+      `\`packages:\` in pnpm-workspace.yaml has the inline value ${JSON.stringify(inline)}; only a block or flow sequence can be extended`,
+    );
+  }
+
   const { entries, last: lastEntry, indent } = scanPackages(lines, header);
 
-  // An inline value (`packages: []`) has no sequence to append to; rewriting
-  // the header is the only way to add entries without a duplicate key.
-  const inline = (lines[header] ?? '').slice('packages:'.length).trim();
   const missing = unique(patterns).filter((pattern) => !entries.includes(pattern));
   if (missing.length === 0) return text;
-  if (inline !== '' && !inline.startsWith('#') && entries.length === 0) {
-    lines[header] = 'packages:';
-  }
 
   const entryIndent = indent ?? DEFAULT_INDENT;
   const added = missing.map((pattern) => `${entryIndent}- "${pattern}"`);
@@ -82,12 +91,135 @@ export function addPatternsToPnpmWorkspace(
   return lines.join(eol);
 }
 
-/** The globs already listed under a `packages:` header, in file order. */
+/**
+ * Merge the missing patterns into a flow sequence (`packages: ["a", "b"]`),
+ * single-line or spread over several lines.
+ *
+ * Every scalar already listed is kept: a glob such as `my-plugin/*` is the
+ * project's own workspace membership, not a pattern this builder owns, so
+ * dropping it would silently break that member. The sequence is rendered as a
+ * block list with the existing entries first, which appends entries without
+ * having to preserve YAML flow quoting. A trailing comment on the header line
+ * survives. An empty `[]` yields the same block the previous inline rewrite
+ * produced.
+ */
+function appendToFlowSequence(
+  lines: string[],
+  header: number,
+  patterns: readonly string[],
+  eol: string,
+): string {
+  const { entries, comment, end } = readFlow(lines, header);
+  const missing = unique(patterns).filter((pattern) => !entries.includes(pattern));
+  if (missing.length === 0) return lines.join(eol);
+
+  const block = [...entries, ...missing].map(
+    (pattern) => `${DEFAULT_INDENT}- "${pattern}"`,
+  );
+  lines.splice(header, end - header + 1, `packages:${comment}`, ...block);
+  return lines.join(eol);
+}
+
+/** Gather a flow sequence that starts on the header line, ending at its `]`. */
+function readFlow(
+  lines: readonly string[],
+  header: number,
+): { entries: string[]; comment: string; end: number } {
+  const headerLine = lines[header] ?? '';
+  let flow = headerLine.slice(headerLine.indexOf(':') + 1);
+  let end = header;
+  while (!hasUnquotedClose(flow) && end + 1 < lines.length) {
+    end += 1;
+    flow += `\n${lines[end] ?? ''}`;
+  }
+  return { ...parseFlowSequence(flow), end };
+}
+
+/**
+ * Read the scalars of a flow sequence, quote-aware so a `,` or `]` inside a
+ * quoted glob does not split or close it. Returns the trailing comment with
+ * its leading space, ready to append to a `packages:` header.
+ */
+function parseFlowSequence(source: string): { entries: string[]; comment: string } {
+  let index = source.indexOf('[') + 1;
+  let quote: string | undefined;
+  let current = '';
+  const entries: string[] = [];
+  let closedAt = -1;
+
+  while (index < source.length) {
+    const character = source[index] ?? '';
+    if (quote !== undefined) {
+      if (character === quote) quote = undefined;
+      current += character;
+      index += 1;
+      continue;
+    }
+    if (character === '"' || character === "'") {
+      quote = character;
+      current += character;
+      index += 1;
+      continue;
+    }
+    if (character === ']') {
+      const value = current.trim();
+      if (value !== '') entries.push(unquote(value));
+      closedAt = index;
+      break;
+    }
+    if (character === ',') {
+      const value = current.trim();
+      if (value !== '') entries.push(unquote(value));
+      current = '';
+      index += 1;
+      continue;
+    }
+    current += character;
+    index += 1;
+  }
+
+  if (closedAt === -1) {
+    throw new BuilderError(
+      'workspace.bad-type',
+      '`packages:` in pnpm-workspace.yaml starts a flow sequence that is never closed',
+    );
+  }
+
+  const trailing = source.slice(closedAt + 1).trim();
+  return { entries, comment: trailing.startsWith('#') ? ` ${trailing}` : '' };
+}
+
+/** Whether `source` contains a `]` outside quotes after its opening `[`. */
+function hasUnquotedClose(source: string): boolean {
+  let quote: string | undefined;
+  let opened = false;
+
+  for (const character of source) {
+    if (quote !== undefined) {
+      if (character === quote) quote = undefined;
+      continue;
+    }
+    if (character === '"' || character === "'") {
+      quote = character;
+      continue;
+    }
+    if (character === '[') opened = true;
+    else if (character === ']' && opened) return true;
+  }
+
+  return false;
+}
+
+/** The globs already listed under a `packages:` header, block or flow. */
 function pnpmPackageEntries(text: string): string[] {
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
   const lines = text.split(eol);
   const header = lines.findIndex((line) => /^packages\s*:/.test(line));
   if (header === -1) return [];
+
+  const headerLine = lines[header] ?? '';
+  const inline = headerLine.slice(headerLine.indexOf(':') + 1).trim();
+  if (inline.startsWith('[')) return readFlow(lines, header).entries;
   return scanPackages(lines, header).entries;
 }
 
