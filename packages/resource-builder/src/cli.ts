@@ -35,6 +35,7 @@ import {
 import { ADDON_REALMS, type AddonRealm, createAddon } from './commands/create.js';
 import { initNextSteps, initProject } from './commands/init.js';
 import { BuilderError } from './errors.js';
+import { BROWSER_FLAVORS, type BrowserFlavor } from './scaffold/browser.js';
 import { TYPES_MODES, type TypesMode } from './scaffold/types.js';
 import { loadConfig } from './config.js';
 import {
@@ -57,7 +58,7 @@ const USAGE = `cybermp: scaffold, build and check a CyberMP project
 
 Usage:
   cybermp init [dir] [--template=<name>] [--types=<community|official>] [--pm=<pm>] [--no-install] [--no-lint] [--force]
-  cybermp create addon <name> [dir] [--realms=<client,server,shared,browser>] [--shared] [--types=<community|official|none>] [--no-install] [--pm=<pm>]
+  cybermp create addon <name> [dir] [--realms=<client,server,shared,browser>] [--shared] [--browser=<html|react|vue|svelte>] [--types=<community|official|none>] [--no-install] [--pm=<pm>]
   cybermp build [dir] [--filter=<resource>] [--no-browser] [--no-redscripts]
   cybermp check [dir] [--no-redscripts]
   cybermp add <spec> [dir] [--first|--before=<name>|--after=<name>] [--asset=<name|glob>] [--copy] [--pm=<pm>]
@@ -74,8 +75,9 @@ Commands:
                print the next steps.
   create addon <name> [dir]
                Scaffold a local addon at addons/<name> in an existing project:
-               the package marker, resource.toml, the realms named by --realms
-               and the type packages pinned in the package's type table.
+               the package marker, resource.toml and one workspace package per
+               realm named by --realms, each with its own tsconfig, scripts and
+               type packages pinned in the package's type table.
   build [dir]  Resolve, build and materialize the project, then rewrite
                server.toml and write .addons.json.
   check [dir]  Validate the project: compare server.toml with the order a
@@ -107,6 +109,8 @@ Options:
                        subset of client, server, shared, browser; default
                        client,server.
   --shared             Include the shared realm (create).
+  --browser=<flavor>   Browser page flavor (create): html, react, vue or
+                       svelte. Implies the browser realm; default html.
   --force              Scaffold into a non-empty directory (init).
   --filter=<resource>  Build only the named resource.
   --no-browser         Skip the browser (CEF) build of local addons.
@@ -140,6 +144,7 @@ interface Flags {
   types?: string;
   realms?: string;
   shared?: boolean;
+  browser?: string;
   force?: boolean;
   filter?: string;
   'no-browser'?: boolean;
@@ -162,7 +167,7 @@ interface Flags {
 /** Flags each command understands; anything else is a usage error. */
 const COMMAND_FLAGS: Record<string, ReadonlySet<keyof Flags>> = {
   init: new Set(['template', 'types', 'pm', 'no-install', 'no-lint', 'force']),
-  create: new Set(['realms', 'shared', 'types', 'no-install', 'pm']),
+  create: new Set(['realms', 'shared', 'browser', 'types', 'no-install', 'pm']),
   // `watch` is listed only so `runBuild` can refuse it with its own message;
   // it is not a build option and is not advertised in the usage block.
   build: new Set(['filter', 'no-browser', 'no-redscripts', 'watch']),
@@ -213,6 +218,11 @@ async function main(): Promise<void> {
 
   if (flags.types !== undefined && !isTypesMode(flags.types)) {
     usageError(`\`--types=${flags.types}\` is not one of ${TYPES_MODES.join(', ')}`);
+    return;
+  }
+
+  if (flags.browser !== undefined && !isBrowserFlavor(flags.browser)) {
+    usageError(`\`--browser=${flags.browser}\` is not one of ${BROWSER_FLAVORS.join(', ')}`);
     return;
   }
 
@@ -341,6 +351,7 @@ async function runCreate(args: string[], flags: Flags): Promise<void> {
       dir: resolve(dir ?? process.cwd()),
       realms,
       shared: flags.shared === true,
+      browser: browserFlavor(flags),
       install: flags['no-install'] !== true,
       types: typesMode(flags),
       pm: packageManager(flags),
@@ -541,6 +552,17 @@ function isTypesMode(value: string): value is TypesMode {
   return (TYPES_MODES as readonly string[]).includes(value);
 }
 
+function isBrowserFlavor(value: string): value is BrowserFlavor {
+  return (BROWSER_FLAVORS as readonly string[]).includes(value);
+}
+
+/** `--browser` as a flavor; the value is already validated in `main`. */
+function browserFlavor(flags: Flags): BrowserFlavor | undefined {
+  return flags.browser !== undefined && isBrowserFlavor(flags.browser)
+    ? flags.browser
+    : undefined;
+}
+
 /** `--types` as a mode; the value is already validated in `main`. */
 function typesMode(flags: Flags): TypesMode | undefined {
   return flags.types !== undefined && isTypesMode(flags.types) ? flags.types : undefined;
@@ -651,6 +673,7 @@ function readOptions(argv: string[]): { flags: Flags; positionals: string[] } | 
         'no-lint': { type: 'boolean' },
         realms: { type: 'string' },
         shared: { type: 'boolean' },
+        browser: { type: 'string' },
         force: { type: 'boolean' },
         filter: { type: 'string' },
         'no-browser': { type: 'boolean' },

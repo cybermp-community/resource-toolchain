@@ -62,17 +62,49 @@ function tempProject(label: string): string {
 }
 
 describe('cybermp create addon', () => {
-  it('scaffolds an addon and records it in addons.local', () => {
+  it('scaffolds an addon already covered by addons.local', () => {
     const dir = tempProject('create');
     const r = run(['create', 'addon', 'hud', '--no-install', dir]);
 
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('created addon hud');
     expect(existsSync(join(dir, 'addons/hud/package.json'))).toBe(true);
+    expect(existsSync(join(dir, 'addons/hud/client/package.json'))).toBe(true);
     const config = JSON.parse(readFileSync(join(dir, 'cybermp.config.json'), 'utf8')) as {
       addons: { local: string[] };
     };
-    expect(config.addons.local).toContain('./addons/hud');
+    // `addons/*` already resolves the addon, so no literal entry is appended.
+    expect(config.addons.local).toEqual(['addons/*']);
+  });
+
+  it('scaffolds the browser page named by --browser', () => {
+    const dir = tempProject('create-browser');
+    const r = run(['create', 'addon', 'hud', '--browser=vue', '--no-install', dir]);
+
+    expect(r.status).toBe(0);
+    expect(existsSync(join(dir, 'addons/hud/browser/package.json'))).toBe(true);
+    expect(readFileSync(join(dir, 'addons/hud/browser/package.json'), 'utf8')).toContain('"vue"');
+    expect(readFileSync(join(dir, 'addons/hud/resource.toml'), 'utf8')).toContain(
+      'cef_url = "./browser/index.html"',
+    );
+  });
+
+  it('exits 2 for an unknown browser flavor', () => {
+    const dir = tempProject('create-browser-bad');
+    const r = run(['create', 'addon', 'hud', '--browser=marko', '--no-install', dir]);
+
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('--browser=marko');
+    expect(r.stderr).toContain('Usage:');
+    expect(existsSync(join(dir, 'addons/hud'))).toBe(false);
+  });
+
+  it('exits 2 when --browser is passed to another command', () => {
+    const dir = tempProject('create-browser-misplaced');
+    const r = run(['build', '--browser=html', dir]);
+
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('--browser');
   });
 
   it('exits 2 for an invalid name and writes nothing', () => {
@@ -209,7 +241,7 @@ it('wires --types through init and create addon', () => {
   );
   expect(addon.status).toBe(0);
   const hudPackage = JSON.parse(
-    readFileSync(join(target, 'official/addons/hud/package.json'), 'utf8'),
+    readFileSync(join(target, 'official/addons/hud/server/package.json'), 'utf8'),
   ) as { devDependencies: Record<string, string> };
   expect(hudPackage.devDependencies['@cybermp/server-types']).toBeDefined();
 });
@@ -243,5 +275,6 @@ describe('cybermp usage errors', () => {
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('Usage:');
     expect(r.stdout).toContain('build [dir]');
+    expect(r.stdout).toContain('--browser=<html|react|vue|svelte>');
   });
 });
