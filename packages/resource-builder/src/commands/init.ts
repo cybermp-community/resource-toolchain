@@ -691,9 +691,6 @@ async function stageBrowserUpdate(
   const recordState = await inspectOwnershipRecord(join(dir, BROWSER_OWNERSHIP_FILE));
   const replacement = browser === false ? new Map<string, string>() :
     await renderBrowserTree(browser, projectName, pins);
-  const previousTemplate = recordState === 'missing' && typeof previous === 'string'
-    ? await renderBrowserTree(previous, projectName, pins)
-    : undefined;
   const sameFlavor = typeof browser === 'string' && previous === browser;
   const replacementPaths = new Set(replacement.keys());
   const install: string[] = [];
@@ -732,11 +729,6 @@ async function stageBrowserUpdate(
       );
     }
 
-    const known = previousTemplate?.get(path);
-    if (known !== undefined && browserFileDigest(known) === digest) {
-      install.push(path);
-      continue;
-    }
     if (sameFlavor) {
       retained.add(relative);
       continue;
@@ -748,12 +740,11 @@ async function stageBrowserUpdate(
     );
   }
 
-  // Retire only what can be proven generated: every recorded missing-from-the-
-  // replacement path, plus legacy template paths whose bytes still match.
+  // Retire only what the ownership record proves generated. A legacy scaffold
+  // has no record, so nothing there can be proven stale: unknown files stay in
+  // place and are reported instead of being deleted by a byte comparison.
   const stale: string[] = [];
-  const candidates = new Set<string>();
-  for (const path of ownership?.files.keys() ?? []) candidates.add(path);
-  for (const path of previousTemplate?.keys() ?? []) candidates.add(path);
+  const candidates = new Set<string>(ownership?.files.keys() ?? []);
 
   for (const path of [...candidates].sort()) {
     if (replacementPaths.has(path)) continue;
@@ -767,11 +758,7 @@ async function stageBrowserUpdate(
 
     const digest = browserFileDigest(await readFile(join(dir, path)));
     const recorded = ownership?.files.get(path);
-    const known = previousTemplate?.get(path);
-    if (
-      recorded === digest ||
-      (known !== undefined && browserFileDigest(known) === digest)
-    ) {
+    if (recorded === digest) {
       stale.push(path);
     } else {
       retained.add(relative);

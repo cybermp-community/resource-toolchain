@@ -688,7 +688,7 @@ async function runServe(args: string[], flags: Flags): Promise<void> {
 }
 
 /**
- * `pack` — assemble one source addon into a publishable prebuilt package.
+ * `pack` — assemble one source addon into a prebuilt package staged for publication.
  *
  * stdout is the deliverable: the destination and (with `--tarball`) the
  * tarball path, or with `--dry-run` the file list and the distribution

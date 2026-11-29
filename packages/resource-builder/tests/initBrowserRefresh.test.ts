@@ -299,7 +299,7 @@ it('keeps a modified previous-flavor file on a switch and reports it', async () 
   expect(ownership(dir).files?.['src/app.ts']).toBeUndefined();
 });
 
-it('keeps a legacy HTML hand-written bridge on --no-browser and removes only matching template files', async () => {
+it('keeps every legacy HTML file on --no-browser because ownership cannot be proven', async () => {
   const dir = target('legacy-bridge');
   await initProject({ dir, install: false, browser: 'html' });
   // A project scaffolded before ownership records existed: delete the record
@@ -328,17 +328,18 @@ it('keeps a legacy HTML hand-written bridge on --no-browser and removes only mat
 
   const report = await initProject({ dir, install: false, browser: false, force: true });
 
-  // The only evidence of ownership is an exact match with a known template
-  // file, so both changed sources survive retirement.
+  // A legacy scaffold has no ownership record, so no file can be proven stale.
+  // Every existing file survives and is reported, even one that still matches
+  // today's template bytes.
   expect(readFileSync(join(browserDir(dir), 'src/bridge.ts'), 'utf8')).toBe(handWrittenBridge);
   expect(readFileSync(join(browserDir(dir), 'src/app.ts'), 'utf8')).toBe(legacyApp);
   expect(readFileSync(join(browserDir(dir), 'src/custom.ts'), 'utf8')).toBe(custom);
   expect(report.retained).toEqual(expect.arrayContaining([
     browserPath('src/app.ts'), browserPath('src/bridge.ts'), browserPath('src/custom.ts'),
+    browserPath('src/style.css'), browserPath('package.json'),
   ]));
-  // Files that still hash to the known template are retired.
-  expect(existsSync(join(browserDir(dir), 'src/style.css'))).toBe(false);
-  expect(existsSync(join(browserDir(dir), 'package.json'))).toBe(false);
+  expect(existsSync(join(browserDir(dir), 'src/style.css'))).toBe(true);
+  expect(existsSync(join(browserDir(dir), 'package.json'))).toBe(true);
   expect(manifest(dir)).not.toContain('cef_url');
 });
 

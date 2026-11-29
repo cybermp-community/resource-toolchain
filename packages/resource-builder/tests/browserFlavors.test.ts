@@ -120,6 +120,7 @@ describe('browser flavors', () => {
     expect(pkg.dependencies.vue).toBeDefined();
     expect(pkg.devDependencies['@vitejs/plugin-vue']).toBeDefined();
     expect(pkg.devDependencies['vue-tsc']).toBeDefined();
+    expect(pkg.devDependencies.typescript).toBe('^6.0.3');
     expect(tsconfig.include).toContain('src/**/*.vue');
     expect(files.get('vite.config.ts')).toContain('@vitejs/plugin-vue');
   });

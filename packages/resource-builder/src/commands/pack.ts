@@ -125,7 +125,7 @@ import { resolveProject } from '../project.js';
 const PACK_MARKER = '.cybermp-pack.json';
 
 /** The only marker layout this version knows how to replace. */
-const PACK_FORMAT = 2;
+const PACK_FORMAT = 3;
 
 /** `package.json` is distribution metadata, never shippable addon content. */
 const PACKAGE_JSON = 'package.json';
@@ -277,7 +277,7 @@ async function runPack(
     // It is written only after every check has passed and is never part of its
     // own inventory: a partial or rejected stage must not claim ownership.
     const inventory = await fileInventory(staging);
-    await writeMarker(staging, addon, inventory);
+    await writeMarker(staging, addon, inventory, target);
     // Recheck immediately before the move: another pack (or anything else)
     // may have changed the destination while this one was assembling.
     if ((await assertDestinationSafe(config, addon, destination)) !== target) {
@@ -738,7 +738,9 @@ interface PackMarker {
   format: number;
   addon: string;
   version: string;
-  /** Present for format {@link PACK_FORMAT}; absent in legacy format 1. */
+  /** Canonical destination this output was written to; absent before format 3. */
+  out?: string;
+  /** Present for format {@link PACK_FORMAT}; absent in legacy formats. */
   files?: Record<string, string>;
 }
 
@@ -747,11 +749,13 @@ async function writeMarker(
   staging: string,
   addon: ResolvedAddon,
   files: Record<string, string>,
+  destination: string,
 ): Promise<void> {
   const marker: PackMarker = {
     format: PACK_FORMAT,
     addon: addon.name,
     version: addon.version,
+    out: destination,
     files: sortRecord(files),
   };
   await writeFile(join(staging, PACK_MARKER), `${JSON.stringify(marker, null, 2)}\n`, { flag: 'wx' });
@@ -787,9 +791,10 @@ function readPackMarker(dir: string): PackMarker | undefined {
     }
     if (version === '') return undefined;
     if (format !== PACK_FORMAT) return { format, addon, version };
+    const out = parsed['out'];
     const files = parsed['files'];
-    if (!isInventory(files)) return undefined;
-    return { format, addon, version, files };
+    if (typeof out !== 'string' || out === '' || !isInventory(files)) return undefined;
+    return { format, addon, version, out, files };
   } catch {
     return undefined;
   }
@@ -939,7 +944,7 @@ async function assertDestinationSafe(
 
   if (info === undefined) return targetCanon;
 
-  await assertOwnership(target, destination, addon.name);
+  await assertOwnership(target, destination, addon.name, targetCanon);
   return targetCanon;
 }
 
@@ -953,7 +958,12 @@ async function assertDestinationSafe(
  * with an entry that is not a regular file — is refused before anything is
  * moved, which preserves every byte someone may have put there.
  */
-async function assertOwnership(dir: string, display: string, addonName: string): Promise<void> {
+async function assertOwnership(
+  dir: string,
+  display: string,
+  addonName: string,
+  expectedOut: string,
+): Promise<void> {
   const marker = readPackMarker(dir);
   if (marker === undefined) {
     throw new BuilderError(
@@ -982,6 +992,14 @@ async function assertOwnership(dir: string, display: string, addonName: string):
       'pack.out-exists',
       `\`${display}\` is pack output of addon \`${marker.addon}\`, not \`${addonName}\`; ` +
         'pass another --out',
+    );
+  }
+  if (marker.out !== expectedOut) {
+    throw new BuilderError(
+      'pack.ownership',
+      `\`${display}\` contains a marker copied from \`${marker.out ?? 'another location'}\`; ` +
+        'this builder replaces only output written to the same destination. Move it or pass ' +
+        'another --out',
     );
   }
 
@@ -1052,7 +1070,7 @@ async function publish(staging: string, destination: string, addon: ResolvedAddo
 
   if (previousMoved) {
     try {
-      await assertOwnership(backup, backup, addon.name);
+      await assertOwnership(backup, backup, addon.name, destination);
     } catch (error) {
       const detail = errorDetail(error);
       const restored = await restore(backup, destination);

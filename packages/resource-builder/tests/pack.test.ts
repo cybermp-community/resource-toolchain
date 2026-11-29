@@ -12,6 +12,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -207,10 +208,25 @@ it('refuses a copied marker whose directory does not match its inventory', async
 
   await expect(packAddon(root, 'other', { out })).rejects.toMatchObject({
     code: 'pack.ownership',
-    message: expect.stringContaining('added keep.txt'),
+    message: expect.stringContaining('copied from'),
   });
 
   expect(readFileSync(join(out, 'keep.txt'), 'utf8')).toBe('hand written\n');
+});
+
+it('refuses an exact copy of pack output at another destination', async () => {
+  const first = await packAddon(root, 'hud');
+  const copy = join(root, 'dist', 'copied-output');
+  cpSync(first.dir, copy, { recursive: true });
+
+  await expect(packAddon(root, 'hud', { out: copy })).rejects.toMatchObject({
+    code: 'pack.ownership',
+    message: expect.stringContaining('copied from'),
+  });
+
+  expect(readFileSync(join(copy, 'client.js'), 'utf8')).toBe(
+    readFileSync(join(first.dir, 'client.js'), 'utf8'),
+  );
 });
 
 it('refuses a legacy marker without an inventory and says how to proceed', async () => {
@@ -233,9 +249,10 @@ it('leaves an ownership marker with a sha256 inventory of every generated file',
   const report = await packAddon(root, 'hud');
   const marker = readMarker(report.dir);
 
-  expect(marker['format']).toBe(2);
+  expect(marker['format']).toBe(3);
   expect(marker['addon']).toBe('hud');
   expect(marker['version']).toBe('1.1.0');
+  expect(marker['out']).toBe(realpathSync(report.dir));
   // `package.json` ships but is not in `report.files`; the marker is pack state.
   expect(Object.keys(marker['files'] as Record<string, string>).sort()).toEqual(
     [...report.files, 'package.json'].sort(),
@@ -397,7 +414,7 @@ it('refuses pack output belonging to another addon', async () => {
   });
 
   expect(readFileSync(join(out, 'package.json'), 'utf8')).toBe(packageJson);
-  expect(readMarker(out)).toMatchObject({ format: 2, addon: 'other', version: '1.1.0' });
+  expect(readMarker(out)).toMatchObject({ format: 3, addon: 'other', version: '1.1.0' });
 });
 
 it('refuses a marker with an unsupported format', async () => {
@@ -506,7 +523,7 @@ it('keeps the previous output when a later validation fails', async () => {
 
   expect(readFileSync(join(out, 'client.js'), 'utf8')).toBe(client);
   expect(readFileSync(join(out, 'package.json'), 'utf8')).toBe(packageJson);
-  expect(readMarker(out)).toMatchObject({ format: 2, addon: 'hud', version: '1.1.0' });
+  expect(readMarker(out)).toMatchObject({ format: 3, addon: 'hud', version: '1.1.0' });
   expect(first.files).toContain('client.js');
 });
 
@@ -522,7 +539,7 @@ it('keeps the previous output when tarball verification fails', async () => {
 
   expect(readFileSync(join(out, 'client.js'), 'utf8')).toBe(client);
   expect(readFileSync(join(out, 'package.json'), 'utf8')).toBe(packageJson);
-  expect(readMarker(out)).toMatchObject({ format: 2, addon: 'npmrc', version: '1.1.0' });
+  expect(readMarker(out)).toMatchObject({ format: 3, addon: 'npmrc', version: '1.1.0' });
   expect(readdirSync(out).filter((entry) => entry.endsWith('.tgz'))).toEqual([]);
 });
 
