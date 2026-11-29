@@ -17,6 +17,11 @@ on:
         required: false
         default: latest
         type: string
+      resume:
+        description: Finish a release that is already bumped and tagged (first publish of a prepared release)
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -71,6 +76,11 @@ jobs:
       - name: Release
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          RESUME: ${{ inputs.resume }}
         run: |
           echo "//registry.npmjs.org/:_authToken=\${NODE_AUTH_TOKEN}" >> "$HOME/.npmrc"
-          node scripts/release.mjs "${{ inputs.version }}" --tag="${{ inputs.tag }}" --push
+          args=(--tag="${{ inputs.tag }}" --push)
+          # A release prepared with `--no-publish` is already bumped and tagged;
+          # publishing it is the resume path, not a fresh bump.
+          if [ "${RESUME}" = "true" ]; then args+=(--resume); fi
+          node scripts/release.mjs "${{ inputs.version }}" "${args[@]}"

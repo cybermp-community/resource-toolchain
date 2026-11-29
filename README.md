@@ -211,6 +211,11 @@ bump, commits and tags, but uploads nothing and needs no token. Running the same
 version later with `--resume` publishes both packages and keeps the tag that
 already points at HEAD.
 
+The first publish therefore needs a token with `publish` rights on the
+`@cybermp-community` scope, stored as the `NPM_TOKEN` secret, and a `release`
+workflow run with the prepared version and `resume` checked (locally:
+`NODE_AUTH_TOKEN=… node scripts/release.mjs 0.1.0 --resume --push`).
+
 The script refuses to start on a dirty tree, a detached HEAD, a version that is
 not new, or a version the registry already serves; it runs the full build and
 test suite before the first upload; and a package that fails never gets
