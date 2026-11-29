@@ -355,8 +355,12 @@ The package is assembled in `<workDir>/pack/.staging/<name>` and moved to
    runs, plus a builder-side check that every manifest-referenced path is in
    `files` and exists. A failure removes staging and leaves no output.
 
-Nothing outside `pack/` is written: `resources/`, `server.toml`,
-`cybermp.lock.json` and the build record are untouched.
+`pack` writes its package output under `<workDir>/pack/<name>` (or `--out`)
+and nothing else in the project: `resources/`, `server.toml`,
+`cybermp.lock.json` and the build record stay untouched. The one exception is
+the browser build: like `cybermp build` it runs the addon's own browser command
+in `addons/<name>/browser` and leaves that command's `dist` directory there
+(`--dry-run` runs the build too, so it writes the same file).
 
 | Flag | Effect |
 | --- | --- |

@@ -140,7 +140,12 @@ $ npm publish .cybermp/pack/hud
 `--out=<dir>` writes the package elsewhere, `--name=<package>` renames it,
 `--dry-run` prints the `package.json` and file list without writing, and
 `--tarball` runs the project's package manager's `pack` in the destination.
-The project's `resources/`, `server.toml` and lock file are never touched.
+`pack` writes its package output under `<workDir>/pack/<name>` (or `--out`) and
+nothing else in the project: `resources/`, `server.toml` and the lock file are
+untouched. The one exception is the browser build: it runs the addon's own
+browser command in `addons/<name>/browser` and leaves that command's `dist`
+directory there, exactly as `cybermp build` does (`--dry-run` runs the build
+too).
 
 ## Quick start
 

@@ -33,8 +33,11 @@
  *
  * The staging directory shares nothing with a build: no `resourcesDir`, no
  * `server.toml`, no `built.json` registry and no `.addons.json` record is read
- * or written, and the addon package itself is only ever read. The only writes
- * are under `<workDir>/pack` (plus the `--out` destination when given).
+ * or written. One write does land outside the pack output: the browser build
+ * runs the addon's own browser command in `addons/<name>/browser` and leaves
+ * its `dist` directory there, exactly as `cybermp build` does — `--dry-run`
+ * runs it too. Everything else `pack` writes, its package output included,
+ * stays under `<workDir>/pack` (or the `--out` destination).
  *
  * Errors keep stable `area.reason` codes: `pack.unknown-addon`,
  * `pack.not-source`, `pack.no-manifest`, `pack.read`, `pack.missing` (a

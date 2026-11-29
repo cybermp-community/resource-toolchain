@@ -57,6 +57,7 @@ import {
   type TypedRealm,
 } from '../scaffold/types.js';
 import { WORKSPACE_PATTERNS } from '../scaffold/workspace.js';
+import { addonPackageName, realmPackageName } from './create.js';
 
 /** The template used when `--template` is not given. */
 export const DEFAULT_TEMPLATE = 'project-default';
@@ -397,6 +398,11 @@ function builderRange(root: string): string {
  * untyped (`--types=none` on `create addon`), so the name and the version are
  * separate variables rather than one prefix applied to every declaration.
  *
+ * The example addon's package names use the same rule as `create addon`
+ * (`addonPackageName` / `realmPackageName`), so a project scaffolded by `init`
+ * and an addon added with `create addon` share one naming scheme: unscoped
+ * projects get `<project>-gamemode` and `<project>-gamemode-<realm>`.
+ *
  * Three values depend on the package manager `init` resolved: the pin, the
  * recursive `typecheck` script, and the spec the client and server packages use
  * to depend on the shared package. The browser lines are rendered away when no
@@ -418,6 +424,10 @@ function templateVars(
     BUILDER_RANGE: builderRange(root),
     TYPECHECK_SCRIPT: typecheckScript(packageManager, managerVersion),
     SHARED_DEP_SPEC: sharedDependencySpec(packageManager),
+    GAMEMODE_PACKAGE: addonPackageName(name, 'gamemode'),
+    GAMEMODE_CLIENT_PACKAGE: realmPackageName(name, 'gamemode', 'client'),
+    GAMEMODE_SERVER_PACKAGE: realmPackageName(name, 'gamemode', 'server'),
+    GAMEMODE_SHARED_PACKAGE: realmPackageName(name, 'gamemode', 'shared'),
     BROWSER_CEF:
       browser === false
         ? ''
@@ -514,7 +524,7 @@ async function materializeBrowser(
   }
 
   const files = await renderBrowserFlavor(browser, {
-    BROWSER_PACKAGE_NAME: `@${projectName}/gamemode-browser`,
+    BROWSER_PACKAGE_NAME: realmPackageName(projectName, 'gamemode', 'browser'),
     BROWSER_TYPES_PACKAGE: pin.name,
     BROWSER_TYPES_VERSION: pin.version,
   });

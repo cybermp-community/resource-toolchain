@@ -347,8 +347,14 @@ function normalizeRealms(options: CreateAddonOptions): AddonRealm[] {
   return ADDON_REALMS.filter((realm) => wanted.has(realm));
 }
 
-/** The `@<scope>/<name>` or `<project>-<name>` package name of the addon root. */
-function addonPackageName(projectName: string, name: string): string {
+/**
+ * The `@<scope>/<name>` or `<project>-<name>` package name of the addon root.
+ *
+ * This is the one naming rule the whole toolchain follows: `create addon`
+ * derives its realm names from it and `init` derives the template's gamemode
+ * package names from it, so a project scaffolded both ways links.
+ */
+export function addonPackageName(projectName: string, name: string): string {
   const scope = /^@([^/]+)\//.exec(projectName)?.[1];
   return scope === undefined ? `${projectName}-${name}` : `@${scope}/${name}`;
 }

@@ -1,5 +1,5 @@
 {
-  "name": "@__PROJECT_NAME__/gamemode",
+  "name": "__GAMEMODE_PACKAGE__",
   "version": "0.1.0",
   "private": true,
   "description": "Example CyberMP addon: client, server and shared realm packages with a browser page.",

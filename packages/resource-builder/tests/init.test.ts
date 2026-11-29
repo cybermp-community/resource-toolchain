@@ -113,7 +113,27 @@ it('names the project after the directory it scaffolds into', async () => {
   expect(manifest['name']).toBe('night-city');
   // The package manager is asked for its version instead of guessing a pin.
   expect(manifest['packageManager']).toBe('pnpm@12.15.0');
-  expect(readJson(join(dir, 'addons/gamemode/package.json'))['name']).toBe('@night-city/gamemode');
+  // The example addon follows the same unscoped naming rule as `create addon`:
+  // `<project>-<addon>` for the root and `<project>-<addon>-<realm>` per realm.
+  expect(readJson(join(dir, 'addons/gamemode/package.json'))['name']).toBe(
+    'night-city-gamemode',
+  );
+  expect(readJson(join(dir, 'addons/gamemode/client/package.json'))['name']).toBe(
+    'night-city-gamemode-client',
+  );
+  expect(readJson(join(dir, 'addons/gamemode/server/package.json'))['name']).toBe(
+    'night-city-gamemode-server',
+  );
+  expect(readJson(join(dir, 'addons/gamemode/shared/package.json'))['name']).toBe(
+    'night-city-gamemode-shared',
+  );
+  expect(readJson(join(dir, 'addons/gamemode/browser/package.json'))['name']).toBe(
+    'night-city-gamemode-browser',
+  );
+  // A realm's source imports the shared package by the same generated name.
+  expect(read(dir, 'addons/gamemode/client/src/index.ts')).toContain(
+    "from 'night-city-gamemode-shared'",
+  );
 });
 
 it('refuses to write into a non-empty directory', async () => {
@@ -388,9 +408,9 @@ it('scaffolds a realm package with its own toolchain', async () => {
   const server = readJson(join(dir, 'addons/gamemode/server/package.json'));
   const shared = readJson(join(dir, 'addons/gamemode/shared/package.json'));
 
-  expect(client['name']).toBe('@realm-packages/gamemode-client');
-  expect(server['name']).toBe('@realm-packages/gamemode-server');
-  expect(shared['name']).toBe('@realm-packages/gamemode-shared');
+  expect(client['name']).toBe('realm-packages-gamemode-client');
+  expect(server['name']).toBe('realm-packages-gamemode-server');
+  expect(shared['name']).toBe('realm-packages-gamemode-shared');
 
   expect(shared['main']).toBe('./src/index.ts');
   expect(shared['types']).toBe('./src/index.ts');
@@ -422,7 +442,7 @@ it('links the shared package with the manager workspace spec', async () => {
       const dependencies = readJson(join(dir, `addons/gamemode/${realm}/package.json`))[
         'dependencies'
       ] as Record<string, string>;
-      expect(dependencies[`@shared-spec-${pm}/gamemode-shared`]).toBe(spec);
+      expect(dependencies[`shared-spec-${pm}-gamemode-shared`]).toBe(spec);
     }
   }
 });
@@ -492,7 +512,7 @@ it('materializes the chosen browser flavor and CEF manifest lines', async () => 
 
   const browser = readJson(join(dir, 'addons/gamemode/browser/package.json'));
   expect(read(dir, 'addons/gamemode/browser/package.json')).toContain('"vue"');
-  expect(browser['name']).toBe('@browser-vue/gamemode-browser');
+  expect(browser['name']).toBe('browser-vue-gamemode-browser');
 
   const manifest = read(dir, 'addons/gamemode/resource.toml');
   expect(manifest).toContain('cef_url = "./browser/index.html"');
@@ -504,7 +524,7 @@ it('defaults to the html browser flavor', async () => {
   await initProject({ dir, install: false });
 
   const browser = readJson(join(dir, 'addons/gamemode/browser/package.json'));
-  expect(browser['name']).toBe('@browser-default/gamemode-browser');
+  expect(browser['name']).toBe('browser-default-gamemode-browser');
   // Vanilla TypeScript: no framework dependency.
   expect(browser['dependencies']).toBeUndefined();
   expect(read(dir, 'addons/gamemode/resource.toml')).toContain('cef_url');

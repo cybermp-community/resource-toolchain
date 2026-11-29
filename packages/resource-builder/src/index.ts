@@ -58,7 +58,12 @@ export { initNextSteps, initPackageManager, initProject } from './commands/init.
 export type { PackOptions, PackReport } from './commands/pack.js';
 export { packAddon } from './commands/pack.js';
 export type { AddonRealm, CreateAddonOptions } from './commands/create.js';
-export { ADDON_REALMS, createAddon, realmPackageName } from './commands/create.js';
+export {
+  ADDON_REALMS,
+  addonPackageName,
+  createAddon,
+  realmPackageName,
+} from './commands/create.js';
 export type { AddonConfigEdit, AddonOverride, ProjectConfig } from './config.js';
 export { CONFIG_FILENAME, loadConfig, loadConfigSync, writeAddonConfig } from './config.js';
 export { BuilderError } from './errors.js';

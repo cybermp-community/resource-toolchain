@@ -1,5 +1,5 @@
 {
-  "name": "@__PROJECT_NAME__/gamemode-client",
+  "name": "__GAMEMODE_CLIENT_PACKAGE__",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -7,7 +7,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@__PROJECT_NAME__/gamemode-shared": "__SHARED_DEP_SPEC__"
+    "__GAMEMODE_SHARED_PACKAGE__": "__SHARED_DEP_SPEC__"
   },
   "devDependencies": {
     "__CLIENT_TYPES_PACKAGE__": "^__CLIENT_TYPES_VERSION__",

@@ -1,5 +1,5 @@
 {
-  "name": "@__PROJECT_NAME__/gamemode-shared",
+  "name": "__GAMEMODE_SHARED_PACKAGE__",
   "version": "0.1.0",
   "private": true,
   "type": "module",

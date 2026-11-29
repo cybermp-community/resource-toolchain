@@ -1,5 +1,5 @@
 {
-  "name": "@__PROJECT_NAME__/gamemode-server",
+  "name": "__GAMEMODE_SERVER_PACKAGE__",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -7,7 +7,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@__PROJECT_NAME__/gamemode-shared": "__SHARED_DEP_SPEC__"
+    "__GAMEMODE_SHARED_PACKAGE__": "__SHARED_DEP_SPEC__"
   },
   "devDependencies": {
     "__SERVER_TYPES_PACKAGE__": "^__SERVER_TYPES_VERSION__",
