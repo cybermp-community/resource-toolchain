@@ -8,7 +8,8 @@ server binaries and the `cybermp` CLI.
 Requires Node.js 22 or newer.
 
 ```bash
-pnpm add -D @cybermp-community/resource-builder
+npx @cybermp-community/resource-builder init my-project   # no install needed
+pnpm add -D @cybermp-community/resource-builder           # or pin it in a project
 pnpm exec cybermp --help
 ```
 

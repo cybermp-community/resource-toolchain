@@ -109,6 +109,12 @@ vendor type packages, or `--no-lint` to leave biome out. `create addon` is
 additive: it scaffolds `addons/<name>`, appends it to `addons.local` in
 `cybermp.config.json` and installs.
 
+The scaffold itself needs nothing installed:
+`npx @cybermp-community/resource-builder init night-city` (or `pnpm dlx` /
+`bunx` with the same package) renders the same project. The template then pins
+the builder in its own `devDependencies`, so the project runs the version it was
+scaffolded with instead of whatever `latest` happens to be at build time.
+
 `add` accepts `@scope/pkg`, `@scope/pkg@1.2.0`, `gh:owner/repo@v1.2.0`,
 `gl:group/repo@v1.2.0`, an `https://` archive URL, or a local path. It
 validates the addon and rolls the install back if validation fails; release
@@ -217,7 +223,7 @@ test suite before the first upload; and a package that fails never gets
 published behind the other. If the builder publish fails after the addon is
 already out, nothing is tagged and `--resume` finishes the release once the
 cause is fixed. In CI the same script runs from the `release` workflow
-(`workflow_dispatch` with a version input, `NPM_TOKEN` secret).
+(`workflow_dispatch` with a version input).
 
 CI runs `pnpm -r build`, `pnpm -r test` and the type gate on Node 22 and 26 —
 the floor of `engines` and the current LTS — on Ubuntu and Windows, and a
