@@ -82,7 +82,9 @@ export {
 } from './server/download.js';
 export type { RunOptions } from './server/run.js';
 export { runServer } from './server/run.js';
-export { renderTemplate } from './scaffold/render.js';
+export type { BrowserFlavor } from './scaffold/browser.js';
+export { BROWSER_FLAVORS, renderBrowserFlavor } from './scaffold/browser.js';
+export { renderTemplate, renderTree } from './scaffold/render.js';
 export type { TypePin, TypePins, TypeTable, TypedRealm, TypesMode } from './scaffold/types.js';
 export { resolveTypePins, TYPED_REALMS, TYPES_MODES } from './scaffold/types.js';
 export type { ResourceList } from './serverToml.js';

@@ -1,0 +1,17 @@
+{
+  "name": "__BROWSER_PACKAGE_NAME__",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "__BROWSER_TYPES_PACKAGE__": "^__BROWSER_TYPES_VERSION__",
+    "typescript": "^7.0.2",
+    "vite": "^8.2.2"
+  }
+}
