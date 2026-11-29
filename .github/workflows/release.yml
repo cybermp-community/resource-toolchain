@@ -4,7 +4,15 @@ name: release
 # release, with the version both packages move to. `scripts/release.mjs` does
 # the work — bump, publish `@cybermp-community/addon`, wait for the registry,
 # publish `@cybermp-community/resource-builder`, commit and tag `v<version>` —
-# and this workflow only supplies the toolchain, the npm token and the push.
+# and this workflow only supplies the toolchain, the registry credential and the
+# push.
+#
+# There is no stored npm token: `id-token: write` lets `npm publish` exchange a
+# GitHub OIDC token for a short-lived credential, provided a trusted publisher
+# is configured on npmjs.com for each package (repository
+# `cybermp-community/resource-toolchain`, workflow `release.yml`). npm also
+# attaches a provenance attestation, which is why publishing goes through `npm`
+# rather than `pnpm`.
 on:
   workflow_dispatch:
     inputs:
@@ -25,6 +33,9 @@ on:
 
 permissions:
   contents: write
+  # The OIDC token `npm publish` trades for a registry credential. Without it
+  # the publish has no way to authenticate, since no token is stored.
+  id-token: write
 
 concurrency:
   group: release
@@ -53,6 +64,11 @@ jobs:
           node-version: 22
           cache: pnpm
 
+      # Trusted publishing needs a npm CLI that can perform the OIDC exchange
+      # (11.5.1+); the one bundled with Node 22 is older than that.
+      - name: Set up npm
+        run: npm install --global npm@latest
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -61,25 +77,14 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      # The publish token is scoped to this step, the only one that needs it: no
-      # earlier step, and no dependency lifecycle script run by
-      # `pnpm install --frozen-lockfile`, can read it from the environment. The
-      # registry auth is written here rather than left to `actions/setup-node`,
-      # which would take `NODE_AUTH_TOKEN` from the job env and export it — a
-      # dummy when unset, but a job-level secret when set — to every step.
-      #
-      # `npm whoami` (the preflight) and `pnpm publish` (the release) both read
-      # `.npmrc` and both expand `${NODE_AUTH_TOKEN}` from their environment as
-      # the config is read, so this one line covers the whole script. It goes
-      # into the user config, not the repository: an `.npmrc` in the checkout
-      # would make the tree dirty and the script's clean-tree preflight fails.
+      # No registry credential is stored or written anywhere: `npm publish`
+      # mints one from the job's OIDC token, which `id-token: write` makes
+      # available to this step.
       - name: Release
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           RESUME: ${{ inputs.resume }}
         run: |
-          echo "//registry.npmjs.org/:_authToken=\${NODE_AUTH_TOKEN}" >> "$HOME/.npmrc"
-          args=(--tag="${{ inputs.tag }}" --push)
+          args=(--tag="${{ inputs.tag }}" --push --trusted)
           # A release prepared with `--no-publish` is already bumped and tagged;
           # publishing it is the resume path, not a fresh bump.
           if [ "${RESUME}" = "true" ]; then args+=(--resume); fi

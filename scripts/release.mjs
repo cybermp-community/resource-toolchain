@@ -35,13 +35,22 @@
  *
  * Usage:
  *   node scripts/release.mjs <version> [--tag=<dist-tag>] [--registry=<url>]
- *                            [--resume] [--dry-run] [--push]
+ *                            [--trusted] [--resume] [--dry-run] [--push]
  *
  * Exit codes: `0` released (or a dry run that passed), `1` a step failed, `2`
  * a bad invocation.
  */
 import { spawnSync } from 'node:child_process';
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -84,6 +93,8 @@ Options:
                        registry already serves, then tag
   --no-publish         bump, commit and tag without publishing to the registry:
                        a release prepared ahead of the first npm publish
+  --trusted            publish with the npm trusted publisher (GitHub OIDC):
+                       no token and no 'npm login', needs 'id-token: write'
   --dry-run            check everything, print the plan, write and publish nothing
   --push               push the release commit and tag to origin
   -h, --help           show this help
@@ -206,11 +217,21 @@ function parseArguments(argv) {
     dryRun: false,
     push: false,
     publish: true,
+    // `npm publish` trades a GitHub OIDC token for a short-lived registry
+    // credential when a trusted publisher is configured for the package, so
+    // nothing has to be stored or logged in. GitHub exports this variable for
+    // a job with `id-token: write`.
+    trusted: process.env.ACTIONS_ID_TOKEN_REQUEST_URL !== undefined,
+    provenance: process.env.ACTIONS_ID_TOKEN_REQUEST_URL !== undefined,
   };
   for (const argument of argv) {
     if (argument === '--dry-run') options.dryRun = true;
     else if (argument === '--resume') options.resume = true;
     else if (argument === '--no-publish') options.publish = false;
+    else if (argument === '--trusted') {
+      options.trusted = true;
+      options.provenance = true;
+    }
     else if (argument === '--push') options.push = true;
     else if (argument === '-h' || argument === '--help') options.help = true;
     else if (argument.startsWith('--tag=')) options.tag = argument.slice('--tag='.length);
@@ -379,6 +400,10 @@ function preflight(options) {
 
   if (!options.publish) {
     log('  auth          (not needed: nothing is published)');
+  } else if (options.trusted) {
+    // The credential is minted from the job's OIDC token at publish time;
+    // there is nothing to log in to and `npm whoami` would fail.
+    log('  auth          trusted publisher (GitHub OIDC)');
   } else if (!options.dryRun) {
     if (capture('npm', ['whoami', '--registry', registry]) === undefined) {
       throw new ReleaseError(
@@ -415,28 +440,58 @@ function isPublished(name, version, registry) {
 /**
  * Publish one workspace package at the version its manifest now carries.
  *
- * `pnpm publish` rewrites the `workspace:` spec of a sibling dependency, and
- * that rewrite is the one thing a publish can silently get wrong, so it is
- * checked on the tarball that is about to be uploaded rather than on what the
- * registry serves afterwards: a fresh version can lag behind the upload by
- * seconds, and a slow mirror must not look like a broken dependency.
+ * `npm publish` is the client that can exchange a GitHub OIDC token for a
+ * registry credential, which is how a release runs without a stored token; it
+ * does not understand the `workspace:` protocol, so a package that still points
+ * at a sibling through it is published from a temporary copy with that spec
+ * turned into the exact version — what `pnpm publish` does implicitly.
  */
 function publish(pkg, options) {
   step(`Publishing ${pkg.name}@${options.version}`);
-  run(
-    'pnpm',
-    [
-      'publish',
-      '--no-git-checks',
-      '--access',
-      'public',
-      '--tag',
-      options.tag,
-      '--registry',
-      options.registry,
-    ],
-    { cwd: pkg.dir },
+  const staged = stageForNpm(pkg, options.version);
+  const args = [
+    'publish',
+    '--access',
+    'public',
+    '--tag',
+    options.tag,
+    '--registry',
+    options.registry,
+    // The build and the tests already ran, on the real tree with its
+    // `node_modules`; `prepublishOnly` in a staged copy has neither and would
+    // fail for the wrong reason.
+    '--ignore-scripts',
+  ];
+  if (options.provenance) args.push('--provenance');
+  try {
+    run('npm', args, { cwd: staged ?? pkg.dir });
+  } finally {
+    if (staged !== undefined) rmSync(staged, { recursive: true, force: true });
+  }
+}
+
+/**
+ * A copy of `pkg.dir` whose sibling dependencies are pinned to `version`, or
+ * `undefined` when the manifest has nothing to rewrite and the package can be
+ * published in place. `node_modules` never ships, so it is not copied.
+ */
+function stageForNpm(pkg, version) {
+  const manifest = readJson(join(pkg.dir, 'package.json'));
+  const dependencies = manifest.dependencies ?? {};
+  const workspace = Object.entries(dependencies).filter(([, spec]) =>
+    `${spec}`.startsWith('workspace:'),
   );
+  if (workspace.length === 0) return undefined;
+
+  const staged = mkdtempSync(join(tmpdir(), 'cybermp-publish-'));
+  for (const entry of readdirSync(pkg.dir)) {
+    if (entry === 'node_modules' || entry === '.git') continue;
+    cpSync(join(pkg.dir, entry), join(staged, entry), { recursive: true });
+  }
+  for (const [name] of workspace) dependencies[name] = version;
+  writeJson(join(staged, 'package.json'), manifest);
+  log(`  staged a copy with ${workspace.map(([name]) => name).join(', ')} pinned to ${version}`);
+  return staged;
 }
 
 /**
@@ -530,12 +585,15 @@ async function main() {
     if (state.addonPublished) {
       log(`  skip publishing ${ADDON.name}@${options.version}: already published`);
     } else {
-      log(`  (cd packages/addon && pnpm publish --access public --tag ${options.tag})`);
+      log(`  (cd packages/addon && npm publish --access public --tag ${options.tag})`);
     }
     if (state.builderPublished) {
       log(`  skip publishing ${BUILDER.name}@${options.version}: already published`);
     } else {
-      log(`  (cd packages/resource-builder && pnpm publish --access public --tag ${options.tag})`);
+      log(
+        `  (cd packages/resource-builder && npm publish --access public --tag ${options.tag})` +
+          `${options.trusted ? ', with the OIDC credential' : ''}`,
+      );
     }
     log(`  verify ${BUILDER.name}@${options.version} depends on ${ADDON.name}@${options.version}`);
     log(`  git commit -m "chore(release): v${options.version}" (when the bump is uncommitted)`);
