@@ -141,6 +141,27 @@ it('refuses a filter that names no addon', async () => {
   expect(existsSync(join(FIXTURE, 'resources'))).toBe(false);
 });
 
+it('finalizes the progress line when the build throws', async () => {
+  const FIXTURE = copyProject('progress-fail');
+  const calls: string[] = [];
+  const progress = {
+    stage(text: string) {
+      calls.push(`stage:${text}`);
+    },
+    update() {},
+    done() {},
+    fail() {
+      calls.push('fail');
+    },
+  };
+
+  const error = await failure(buildProject(FIXTURE, { filter: 'ghost', progress }));
+
+  expect(error.code).toBe('build.unknown-filter');
+  expect(calls.filter((call) => call === 'fail')).toHaveLength(1);
+  expect(calls).toContain('stage:resolving project');
+});
+
 it('says a filtered addon is disabled instead of unknown', async () => {
   const FIXTURE = copyProject('disabled-filter');
   withAddons(FIXTURE, { disabled: ['hud'] });

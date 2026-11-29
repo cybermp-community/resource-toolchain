@@ -112,6 +112,18 @@ export async function buildProject(
   root: string,
   options: BuildOptions = {},
 ): Promise<BuildReport> {
+  try {
+    return await runBuildProject(root, options);
+  } catch (error) {
+    // A library embedder may hold a live line open; end it before the error is
+    // printed. The CLI's own fail() is a no-op after this one.
+    options.progress?.fail();
+    throw error;
+  }
+}
+
+/** The build itself; {@link buildProject} frames a failure for the reporter. */
+async function runBuildProject(root: string, options: BuildOptions): Promise<BuildReport> {
   const progress = options.progress;
   progress?.stage('resolving project');
   const { config, addons, ordered } = await resolveProject(root);
