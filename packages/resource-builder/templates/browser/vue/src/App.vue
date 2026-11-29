@@ -6,7 +6,17 @@
 </template>
 
 <script setup lang="ts">
-const message = 'CEF page ready';
+import { onMounted, onUnmounted, ref } from 'vue';
+
+const message = ref('CEF page ready');
+
+// The client sends the REDscript result through `mp.events.emitCef`.
+const onMessage = (text: string) => {
+  message.value = text;
+};
+
+onMounted(() => mp.events.on('gamemode:sendToCef', onMessage));
+onUnmounted(() => mp.events.off('gamemode:sendToCef', onMessage));
 </script>
 
 <style scoped>

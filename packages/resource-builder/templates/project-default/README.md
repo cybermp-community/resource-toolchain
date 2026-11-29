@@ -84,8 +84,15 @@ it:
 
 ```toml
 cef_url = "./browser/index.html"
-file = ["./browser/**/*"]
+file = ["./browser/**/*", "./assets/**/*.reds"]
 ```
+
+The example also ships a REDscript file, `assets/reds/TestReds.reds`. `cybermp
+build` collects every `.reds` matched by `file` and compiles it into
+`final_redscripts`; the client waits for `mp.game.onGameLoaded`, calls
+`mp.game.TestReds.Hello()` and sends the result to the page through
+`mp.events.emitCef('gamemode:sendToCef', …)`. Every browser flavor subscribes to
+that event and renders the text.
 
 `cybermp build --no-browser` skips the CEF build while still bundling the client
 and server scripts.

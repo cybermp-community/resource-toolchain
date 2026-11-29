@@ -518,7 +518,20 @@ it('materializes the chosen browser flavor and CEF manifest lines', async () => 
 
   const manifest = read(dir, 'addons/gamemode/resource.toml');
   expect(manifest).toContain('cef_url = "./browser/index.html"');
-  expect(manifest).toContain('file = ["./browser/**/*"]');
+  expect(manifest).toContain('file = ["./browser/**/*", "./assets/**/*.reds"]');
+});
+
+it('ships the REDscript example and wires it into the client', async () => {
+  const dir = target('reds');
+  await initProject({ dir, install: false });
+
+  const reds = read(dir, 'addons/gamemode/assets/reds/TestReds.reds');
+  expect(reds).toContain('public class TestReds');
+
+  const client = read(dir, 'addons/gamemode/client/src/index.ts');
+  expect(client).toContain('mp.game.onGameLoaded');
+  expect(client).toContain('mp.game.TestReds.Hello()');
+  expect(client).not.toContain('resourceStart');
 });
 
 it('replaces the previous flavor on a --force scaffold', async () => {
@@ -560,7 +573,9 @@ it('omits the browser realm with --no-browser', async () => {
   expect(existsSync(join(dir, 'addons/gamemode/browser'))).toBe(false);
   const manifest = read(dir, 'addons/gamemode/resource.toml');
   expect(manifest).not.toContain('cef_url');
-  expect(manifest).not.toContain('file = ["./browser/**/*"]');
+  expect(manifest).not.toContain('./browser/**/*');
+  // The REDscript example still ships without a browser realm.
+  expect(manifest).toContain('file = ["./assets/**/*.reds"]');
   // The remaining realms still pass the layout check.
   const result = await checkProject(dir);
   expect(result.issues).toEqual([]);

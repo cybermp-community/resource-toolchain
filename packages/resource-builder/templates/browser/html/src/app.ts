@@ -14,4 +14,9 @@ export function startApp(mount: HTMLElement): void {
 
   hud.append(title, message);
   mount.replaceChildren(hud);
+
+  // The client sends the REDscript result through `mp.events.emitCef`.
+  mp.events.on('gamemode:sendToCef', (text: string) => {
+    message.textContent = text;
+  });
 }

@@ -712,9 +712,7 @@ function stub(realm: AddonRealm, context: AddonContext): string {
         ...sharedImport,
         `console.log('[${name}] client initialized');`,
         '',
-        ...eventStub(
-          'resourceStart',
-          '',
+        ...gameLoadedStub(
           realms.includes('shared') ? sharedBody : `  console.log('[${name}] client started');`,
           untyped,
         ),
@@ -776,6 +774,25 @@ function eventStub(
     '};',
     '',
     `api.events.on('${event}', (${parameters}) => {`,
+    body,
+    '});',
+  ];
+}
+
+/** The client stub waits for the world before touching the server or natives. */
+function gameLoadedStub(body: string, untyped: boolean): string[] {
+  if (!untyped) {
+    return ['mp.game.onGameLoaded(() => {', body, '});'];
+  }
+  return [
+    '// `--types=none`: `mp` is `unknown`; cast it to the API you use.',
+    'const api = mp as {',
+    '  game: {',
+    '    onGameLoaded(handler: () => void): void;',
+    '  };',
+    '};',
+    '',
+    'api.game.onGameLoaded(() => {',
     body,
     '});',
   ];

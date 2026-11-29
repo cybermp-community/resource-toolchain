@@ -1,5 +1,17 @@
 <script lang="ts">
-  const message = 'CEF page ready';
+  import { onMount } from 'svelte';
+
+  let message = 'CEF page ready';
+
+  // The client sends the REDscript result through `mp.events.emitCef`.
+  const onMessage = (text: string) => {
+    message = text;
+  };
+
+  onMount(() => {
+    mp.events.on('gamemode:sendToCef', onMessage);
+    return () => mp.events.off('gamemode:sendToCef', onMessage);
+  });
 </script>
 
 <div class="hud">

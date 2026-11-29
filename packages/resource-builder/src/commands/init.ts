@@ -37,7 +37,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   detectPackageManager,
@@ -116,6 +116,9 @@ const DEFAULT_BROWSER_FLAVOR: BrowserFlavor = 'html';
 /** Where the example addon's browser package is materialized. */
 const GAMEMODE_BROWSER_DIR = 'addons/gamemode/browser';
 
+/** The example addon's manifest, edited by `init` for the browser choice. */
+const GAMEMODE_MANIFEST = 'addons/gamemode/resource.toml';
+
 /** Options of {@link initProject}. */
 export interface InitOptions {
   /** Project directory to create or fill; `.` is the current directory. */
@@ -189,10 +192,11 @@ export async function initProject(options: InitOptions): Promise<InitReport> {
   const pins = resolveTypePins(TYPED_REALMS, options.types);
   const browser = options.browser ?? DEFAULT_BROWSER_FLAVOR;
   const managerVersion = probeVersion(packageManager);
-  const vars = templateVars(name, packageManager, managerVersion, pins, browser);
+  const vars = templateVars(name, packageManager, managerVersion, pins);
 
   await prepareTarget(target, options.force === true);
   await renderTemplate(template, target, vars);
+  await finalizeGamemodeManifest(target, browser);
   await materializeBrowser(target, name, pins, browser);
   await finalizeProject(target, { packageManager, lint });
 
@@ -405,16 +409,15 @@ function builderRange(root: string): string {
  *
  * Three values depend on the package manager `init` resolved: the pin, the
  * recursive `typecheck` script, and the spec the client and server packages use
- * to depend on the shared package. The browser lines are rendered away when no
- * browser realm was selected, so the gamemode manifest carries no CEF entry a
- * missing page would never satisfy.
+ * to depend on the shared package. The browser realm is handled after rendering
+ * (`finalizeGamemodeManifest` and `materializeBrowser`), because the manifest
+ * and the page tree depend on whether a browser was selected.
  */
 function templateVars(
   name: string,
   packageManager: PackageManager,
   managerVersion: string | undefined,
   pins: TypePins,
-  browser: BrowserFlavor | false,
 ): Record<string, string> {
   const root = packageRoot();
   const vars: Record<string, string> = {
@@ -428,10 +431,6 @@ function templateVars(
     GAMEMODE_CLIENT_PACKAGE: realmPackageName(name, 'gamemode', 'client'),
     GAMEMODE_SERVER_PACKAGE: realmPackageName(name, 'gamemode', 'server'),
     GAMEMODE_SHARED_PACKAGE: realmPackageName(name, 'gamemode', 'shared'),
-    BROWSER_CEF:
-      browser === false
-        ? ''
-        : '\ncef_url = "./browser/index.html"\nfile = ["./browser/**/*"]\n',
   };
 
   for (const [realm, pin] of pins) {
@@ -540,6 +539,42 @@ async function materializeBrowser(
       throw new BuilderError('init.write', `cannot write \`${file}\`: ${errorMessage(error)}`);
     });
   }
+}
+
+/**
+ * Apply the browser choice to the example addon's manifest: the CEF URL and the
+ * built page tree exist only when a browser realm was selected, while the
+ * REDscript sources ship either way.
+ */
+async function finalizeGamemodeManifest(
+  target: string,
+  browser: BrowserFlavor | false,
+): Promise<void> {
+  const manifest = join(target, GAMEMODE_MANIFEST);
+  const text = await readFile(manifest, 'utf8').catch((error: unknown) => {
+    throw new BuilderError('init.write', `cannot read \`${manifest}\`: ${errorMessage(error)}`);
+  });
+
+  const cefLine = 'cef_url = "./browser/index.html"\n';
+  const assetsOnly = 'file = ["./assets/**/*.reds"]';
+  const withBrowser = 'file = ["./browser/**/*", "./assets/**/*.reds"]';
+
+  let rendered = text;
+  if (browser === false) {
+    rendered = rendered.replace(cefLine, '');
+  } else {
+    if (!rendered.includes(cefLine) || !rendered.includes(assetsOnly)) {
+      throw new BuilderError(
+        'init.write',
+        `\`${manifest}\` does not declare the browser lines the template ships`,
+      );
+    }
+    rendered = rendered.replace(assetsOnly, withBrowser);
+  }
+
+  await writeFile(manifest, rendered).catch((error: unknown) => {
+    throw new BuilderError('init.write', `cannot write \`${manifest}\`: ${errorMessage(error)}`);
+  });
 }
 
 /**
