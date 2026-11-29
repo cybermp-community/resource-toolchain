@@ -5,7 +5,8 @@ configuration, addon resolution from npm / GitHub / GitLab / URLs / local
 paths, esbuild bundling, `server.toml` maintenance, redscript compilation,
 server binaries and the `cybermp` CLI.
 
-Requires Node.js 22 or newer.
+Requires Node.js 22.13 or newer (the engine floor of the interactive prompt
+dependency, `@inquirer/prompts`).
 
 ```bash
 npx @cybermp-community/resource-builder init my-project   # no install needed
