@@ -38,7 +38,9 @@
     "schema",
     "templates",
     "tsconfig.base.json",
-    "LICENSE"
+    "LICENSE",
+    "README.md",
+    "README.ru.md"
   ],
   "engines": {
     "node": ">=22.13.0 <23 || >=23.5.0"

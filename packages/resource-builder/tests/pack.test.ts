@@ -10,6 +10,7 @@
  * was never touched.
  */
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -50,6 +51,7 @@ it('packs a source addon into a valid prebuilt package', async () => {
   const report = await packAddon(root, 'hud');
   const pkg = readPackage(report.dir);
 
+  expect(report.publication).toBe('staged');
   expect(report.dir).toBe(join(root, '.cybermp', 'pack', 'hud'));
   expect(pkg['private']).toBeUndefined();
   expect(pkg['cybermp']).toEqual({ resource: 'hud', build: false });
@@ -119,6 +121,7 @@ it('writes nothing outside the pack directory and leaves the project alone', asy
 it('prints the package without writing with --dry-run', async () => {
   const report = await packAddon(root, 'hud', { dryRun: true });
 
+  expect(report.publication).toBe('staged');
   expect(report.dir).toBe(join(root, '.cybermp', 'pack', 'hud'));
   expect(existsSync(report.dir)).toBe(false);
   expect(readdirSync(dirname(report.dir))).toEqual([]);
@@ -138,21 +141,109 @@ it('moves the package to --out instead of the work directory', async () => {
   expect(report.files).toContain('client.js');
 });
 
-it('replaces a previous package instead of merging into it', async () => {
+it('refuses to replace a marked package that gained an unknown file, keeping it', async () => {
   const first = await packAddon(root, 'hud');
+  const client = readFileSync(join(first.dir, 'client.js'), 'utf8');
   writeFileSync(join(first.dir, 'stale.txt'), 'from an older pack\n');
 
-  const second = await packAddon(root, 'hud');
+  await expect(packAddon(root, 'hud')).rejects.toMatchObject({
+    code: 'pack.ownership',
+    message: expect.stringContaining('stale.txt'),
+  });
 
-  expect(existsSync(join(second.dir, 'stale.txt'))).toBe(false);
-  expect(existsSync(join(second.dir, 'client.js'))).toBe(true);
+  expect(readFileSync(join(first.dir, 'stale.txt'), 'utf8')).toBe('from an older pack\n');
+  expect(readFileSync(join(first.dir, 'client.js'), 'utf8')).toBe(client);
 });
 
-it('leaves a valid ownership marker in the package directory', async () => {
-  const report = await packAddon(root, 'hud');
+it.each(['__proto__', 'toString'])('preserves added files named %s', async (name) => {
+  const first = await packAddon(root, 'hud');
+  const extra = join(first.dir, name);
+  writeFileSync(extra, 'hand written\n');
 
-  expect(readMarker(report.dir)).toEqual({ format: 1, addon: 'hud', version: '1.1.0' });
-  // The marker is pack state, not package content.
+  await expect(packAddon(root, 'hud')).rejects.toMatchObject({ code: 'pack.ownership' });
+  expect(readFileSync(extra, 'utf8')).toBe('hand written\n');
+});
+
+it('refuses to replace a marked package with a modified file, keeping the edit', async () => {
+  const first = await packAddon(root, 'hud');
+  const table = join(first.dir, 'data', 'table.json');
+  writeFileSync(table, '{"rows":[1]}\n');
+
+  await expect(packAddon(root, 'hud')).rejects.toMatchObject({
+    code: 'pack.ownership',
+    message: expect.stringContaining('modified data/table.json'),
+  });
+
+  expect(readFileSync(table, 'utf8')).toBe('{"rows":[1]}\n');
+});
+
+it('refuses to replace a marked package with a missing file', async () => {
+  const first = await packAddon(root, 'hud');
+  const table = join(first.dir, 'data', 'table.json');
+  const packageJson = readFileSync(join(first.dir, 'package.json'), 'utf8');
+  rmSync(table);
+
+  await expect(packAddon(root, 'hud')).rejects.toMatchObject({
+    code: 'pack.ownership',
+    message: expect.stringContaining('missing data/table.json'),
+  });
+
+  expect(existsSync(table)).toBe(false);
+  expect(readFileSync(join(first.dir, 'package.json'), 'utf8')).toBe(packageJson);
+});
+
+it('refuses a copied marker whose directory does not match its inventory', async () => {
+  const other = join(root, 'dist', 'other-package');
+  await packAddon(root, 'other', { out: other });
+
+  const out = join(root, 'dist', 'looks-owned');
+  mkdirSync(out, { recursive: true });
+  writeFileSync(
+    join(out, '.cybermp-pack.json'),
+    readFileSync(join(other, '.cybermp-pack.json'), 'utf8'),
+  );
+  writeFileSync(join(out, 'package.json'), '{"name":"@acme/cybermp-other"}\n');
+  writeFileSync(join(out, 'keep.txt'), 'hand written\n');
+
+  await expect(packAddon(root, 'other', { out })).rejects.toMatchObject({
+    code: 'pack.ownership',
+    message: expect.stringContaining('added keep.txt'),
+  });
+
+  expect(readFileSync(join(out, 'keep.txt'), 'utf8')).toBe('hand written\n');
+});
+
+it('refuses a legacy marker without an inventory and says how to proceed', async () => {
+  const first = await packAddon(root, 'hud');
+  const client = readFileSync(join(first.dir, 'client.js'), 'utf8');
+  writeFileSync(
+    join(first.dir, '.cybermp-pack.json'),
+    `${JSON.stringify({ format: 1, addon: 'hud', version: '1.1.0' })}\n`,
+  );
+
+  await expect(packAddon(root, 'hud')).rejects.toMatchObject({
+    code: 'pack.legacy-output',
+    message: expect.stringMatching(/format 1[\s\S]*remove[\s\S]*--out/),
+  });
+
+  expect(readFileSync(join(first.dir, 'client.js'), 'utf8')).toBe(client);
+});
+
+it('leaves an ownership marker with a sha256 inventory of every generated file', async () => {
+  const report = await packAddon(root, 'hud');
+  const marker = readMarker(report.dir);
+
+  expect(marker['format']).toBe(2);
+  expect(marker['addon']).toBe('hud');
+  expect(marker['version']).toBe('1.1.0');
+  // `package.json` ships but is not in `report.files`; the marker is pack state.
+  expect(Object.keys(marker['files'] as Record<string, string>).sort()).toEqual(
+    [...report.files, 'package.json'].sort(),
+  );
+  for (const [path, hash] of Object.entries(marker['files'] as Record<string, string>)) {
+    expect(hash).toBe(sha256(join(report.dir, ...path.split('/'))));
+  }
+  expect(marker['files']).not.toHaveProperty('.cybermp-pack.json');
   expect(report.files).not.toContain('.cybermp-pack.json');
   expect(readPackage(report.dir)['files']).not.toContain('.cybermp-pack.json');
 });
@@ -284,16 +375,15 @@ it('packs into a new non-realm directory inside an addon', async () => {
   expect(existsSync(join(out, 'client.js'))).toBe(true);
 });
 
-it('packs into a marked destination more than once', async () => {
+it('packs into an untouched marked destination more than once and rewrites its marker', async () => {
   const out = join(root, 'dist', 'hud-package');
   await packAddon(root, 'hud', { out });
-  writeFileSync(join(out, 'stale.txt'), 'from an older pack\n');
+  const marker = readMarker(out);
 
   const report = await packAddon(root, 'hud', { out });
 
   expect(report.dir).toBe(out);
-  expect(existsSync(join(out, 'stale.txt'))).toBe(false);
-  expect(readMarker(out)).toEqual({ format: 1, addon: 'hud', version: '1.1.0' });
+  expect(readMarker(out)).toEqual(marker);
   expect(readPackage(out)['files']).toContain('client.js');
 });
 
@@ -307,7 +397,7 @@ it('refuses pack output belonging to another addon', async () => {
   });
 
   expect(readFileSync(join(out, 'package.json'), 'utf8')).toBe(packageJson);
-  expect(readMarker(out)).toEqual({ format: 1, addon: 'other', version: '1.1.0' });
+  expect(readMarker(out)).toMatchObject({ format: 2, addon: 'other', version: '1.1.0' });
 });
 
 it('refuses a marker with an unsupported format', async () => {
@@ -371,6 +461,29 @@ it('does not replace an empty unowned directory created during the swap', async 
   expect(readFileSync(join(backup, 'package.json'), 'utf8')).toBe(oldPackage);
 });
 
+it('rechecks the renamed backup inventory and restores it when it changed', async () => {
+  const out = join(root, 'dist', 'hud-package');
+  await packAddon(root, 'hud', { out });
+  const tampered = '{"name":"@acme/cybermp-hud","tampered":true}\n';
+  const { rename: realRename } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  vi.mocked(rename).mockImplementation(async (from, to) => {
+    await realRename(from, to);
+    // Change the directory after the guard but before the backup is checked.
+    if (from === out) writeFileSync(join(String(to), 'package.json'), tampered);
+  });
+  try {
+    await expect(packAddon(root, 'hud', { out })).rejects.toMatchObject({
+      code: 'pack.ownership',
+      message: expect.stringContaining('modified package.json'),
+    });
+  } finally {
+    vi.mocked(rename).mockReset();
+  }
+  // The changed directory was restored, not deleted with its edit.
+  expect(readFileSync(join(out, 'package.json'), 'utf8')).toBe(tampered);
+  expect(readdirSync(dirname(out))).toEqual(['hud-package']);
+});
+
 it('keeps the previous output when a later validation fails', async () => {
   const out = join(root, 'dist', 'hud-package');
   const first = await packAddon(root, 'hud', { out });
@@ -393,7 +506,7 @@ it('keeps the previous output when a later validation fails', async () => {
 
   expect(readFileSync(join(out, 'client.js'), 'utf8')).toBe(client);
   expect(readFileSync(join(out, 'package.json'), 'utf8')).toBe(packageJson);
-  expect(readMarker(out)).toEqual({ format: 1, addon: 'hud', version: '1.1.0' });
+  expect(readMarker(out)).toMatchObject({ format: 2, addon: 'hud', version: '1.1.0' });
   expect(first.files).toContain('client.js');
 });
 
@@ -409,7 +522,7 @@ it('keeps the previous output when tarball verification fails', async () => {
 
   expect(readFileSync(join(out, 'client.js'), 'utf8')).toBe(client);
   expect(readFileSync(join(out, 'package.json'), 'utf8')).toBe(packageJson);
-  expect(readMarker(out)).toEqual({ format: 1, addon: 'npmrc', version: '1.1.0' });
+  expect(readMarker(out)).toMatchObject({ format: 2, addon: 'npmrc', version: '1.1.0' });
   expect(readdirSync(out).filter((entry) => entry.endsWith('.tgz'))).toEqual([]);
 });
 
@@ -423,10 +536,18 @@ it('packs a real npm tarball and verifies its members', async () => {
   const expectedName = 'acme-cybermp-hud-1.1.0.tgz';
 
   expect(report.tarball).toBe(join(report.dir, expectedName));
+  expect(report.publication).toBe('verified');
   expect(existsSync(report.tarball ?? '')).toBe(true);
   expect(report.files).not.toContain(expectedName);
   expect(readPackage(report.dir)['files']).not.toContain(expectedName);
   expect(await archiveMembers(report.tarball as string)).toEqual(expected);
+  // The verified archive is owned package content: the next pack must prove it
+  // was generated here too.
+  const marker = readMarker(report.dir);
+  expect(marker['files']).toHaveProperty(expectedName);
+  expect((marker['files'] as Record<string, string>)[expectedName]).toBe(
+    sha256(report.tarball as string),
+  );
 }, 60_000);
 
 it('uses --name for the distribution and the tarball', async () => {
@@ -554,7 +675,7 @@ c({ gzip: true, file: path.join(dir, name), cwd: process.cwd() }, files);
 
   expect(result.status).toBe(0);
   expect(result.stdout).toMatch(
-    /^packed hud into .* \(tarball .*acme-cybermp-hud-1\.1\.0\.tgz\)\n$/,
+    /^packed hud into .* \(tarball .*acme-cybermp-hud-1\.1\.0\.tgz, verified for publication\)\n$/,
   );
 }, 30_000);
 
@@ -569,6 +690,11 @@ function readMarker(dir: string): Record<string, unknown> {
     string,
     unknown
   >;
+}
+
+/** sha256 of a file: the marker's unit of ownership. */
+function sha256(file: string): string {
+  return createHash('sha256').update(readFileSync(file)).digest('hex');
 }
 
 /** Regular-file members of `file`, with npm's `package/` prefix removed. */

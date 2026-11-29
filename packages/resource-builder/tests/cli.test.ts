@@ -389,7 +389,9 @@ describe('cybermp pack', () => {
     const r = run(['pack', 'hud'], dir);
 
     expect(r.status).toBe(0);
-    expect(r.stdout).toContain('packed hud into');
+    expect(r.stdout).toMatch(
+      /^staged hud into .* \(not verified for publication; rerun with --tarball for a verified archive\)\n$/,
+    );
     const pkg = JSON.parse(
       readFileSync(join(dir, '.cybermp/pack/hud/package.json'), 'utf8'),
     ) as { cybermp: unknown; files: string[] };
@@ -489,7 +491,7 @@ c({ gzip: true, file: path.join(out, name), cwd: process.cwd() }, files);
 
     expect(r.status).toBe(0);
     expect(r.stdout).toMatch(
-      /^packed hud into .* \(tarball .*cybermp-fixtures-hud-1\.1\.0\.tgz\)\n$/,
+      /^packed hud into .* \(tarball .*cybermp-fixtures-hud-1\.1\.0\.tgz, verified for publication\)\n$/,
     );
     expect(r.stderr).toContain('shim-pack-out\n');
     expect(r.stderr).toContain('shim-pack-err\n');
@@ -532,5 +534,8 @@ describe('cybermp usage errors', () => {
     // Progress flags are documented per command, not as universal.
     expect(r.stdout).toContain('`build` and `download` report progress');
     expect(r.stdout).toContain('`check` ignores the flags');
+    // Plain `pack` output is staging; only the verified archive is publishable.
+    expect(r.stdout).toContain('not verified for publication');
+    expect(r.stdout).toContain('verified artifact');
   });
 });

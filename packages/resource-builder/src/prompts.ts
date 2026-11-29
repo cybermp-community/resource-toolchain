@@ -492,7 +492,8 @@ async function resolveBrowser(
   const wanted = await prompter.confirm({
     id: 'browser',
     message: typeof existing === 'string'
-      ? 'Keep a browser (CEF) realm? No removes the existing flavor’s template files only.'
+      ? 'Keep a browser (CEF) realm? No retires only the page files the scaffold ' +
+        'generated and keeps your own.'
       : 'Add a browser (CEF) realm?',
     default: existing === undefined ? true : existing !== false,
   });

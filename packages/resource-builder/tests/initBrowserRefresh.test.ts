@@ -9,13 +9,17 @@
  * - an explicit `--no-browser` removes the previous page files, while an
  *   omitted browser option keeps the choice the project already made;
  * - a symlink or a directory where a template file belongs is refused before
- *   anything is written or removed.
+ *   anything is written or removed;
+ * - the generated package records every file it owns (relative path + sha256),
+ *   and only that record or an exact legacy template byte match authorizes a
+ *   replacement or a removal; kept files are reported.
  */
 import {
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -24,8 +28,12 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, expect, it } from 'vitest';
-import { initProject } from '../src/commands/init.js';
+import { initNextSteps, initProject } from '../src/commands/init.js';
 import { resolveInitAnswers, type Prompter } from '../src/prompts.js';
+import {
+  BROWSER_OWNERSHIP_FILE,
+  browserFileDigest,
+} from '../src/scaffold/browserOwnership.js';
 
 const TEMP = mkdtempSync(join(tmpdir(), 'cybermp-browser-refresh-'));
 
@@ -41,6 +49,38 @@ afterAll(() => {
 /** The manifest, read as text; the browser toggle edits it in place. */
 function manifest(dir: string): string {
   return readFileSync(join(dir, 'addons/gamemode/resource.toml'), 'utf8');
+}
+
+/** Every regular file below `root`, relative and `/`-separated. */
+function listFiles(root: string, prefix = ''): string[] {
+  const paths: string[] = [];
+  for (const entry of readdirSync(join(root, prefix), { withFileTypes: true })) {
+    const path = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) paths.push(...listFiles(root, path));
+    else paths.push(path);
+  }
+  return paths.sort();
+}
+
+/** The browser package directory of a scaffolded project. */
+function browserDir(dir: string): string {
+  return join(dir, 'addons/gamemode/browser');
+}
+
+/** The recorded browser ownership document. */
+function ownership(dir: string): {
+  version?: unknown;
+  flavor?: unknown;
+  files?: Record<string, string>;
+} {
+  return JSON.parse(
+    readFileSync(join(browserDir(dir), BROWSER_OWNERSHIP_FILE), 'utf8'),
+  ) as { version?: unknown; flavor?: unknown; files?: Record<string, string> };
+}
+
+/** A browser file path as the report names it, relative to the project. */
+function browserPath(path: string): string {
+  return `addons/gamemode/browser/${path}`;
 }
 
 /** A prompter that fails if the resolver asks anything. */
@@ -162,6 +202,240 @@ it('restores no-browser on an --force refresh of a project without a browser', a
 
   expect(existsSync(join(dir, 'addons/gamemode/browser'))).toBe(false);
   expect(manifest(dir)).not.toContain('cef_url');
+});
+
+it('records every generated browser file with its sha256', async () => {
+  const dir = target('ownership-record');
+  await initProject({ dir, install: false, browser: 'react' });
+
+  const record = ownership(dir);
+  expect(record.version).toBe(1);
+  expect(record.flavor).toBe('react');
+  expect(record.files).toBeTypeOf('object');
+
+  const generated = listFiles(browserDir(dir)).filter((path) => path !== BROWSER_OWNERSHIP_FILE);
+  expect(Object.keys(record.files ?? {}).sort()).toEqual(generated);
+  for (const path of generated) {
+    expect(record.files?.[path], path).toBe(
+      browserFileDigest(readFileSync(join(browserDir(dir), path))),
+    );
+  }
+  expect(record.files?.[BROWSER_OWNERSHIP_FILE]).toBeUndefined();
+});
+
+it('replaces a recorded generated file even when its bytes are not the current template', async () => {
+  const dir = target('recorded-upgrade');
+  await initProject({ dir, install: false, browser: 'html' });
+  const entry = join(browserDir(dir), 'src/app.ts');
+  // Pretend an older scaffold recorded a different generated body; the record,
+  // not today's template, is what proves the path is disposable.
+  const oldBody = 'export const generatedByAnOlderTemplate = true;\n';
+  writeFileSync(entry, oldBody);
+  const record = ownership(dir);
+  record.files = { ...record.files, 'src/app.ts': browserFileDigest(oldBody) };
+  writeFileSync(
+    join(browserDir(dir), BROWSER_OWNERSHIP_FILE),
+    `${JSON.stringify(record, null, 2)}\n`,
+  );
+
+  const report = await initProject({ dir, install: false, browser: 'html', force: true });
+
+  expect(readFileSync(entry, 'utf8')).not.toBe(oldBody);
+  expect(report.retained).toEqual([]);
+  expect(ownership(dir).files?.['src/app.ts']).toBe(
+    browserFileDigest(readFileSync(entry)),
+  );
+});
+
+it('keeps a generated file the user changed on a same-flavor refresh and reports it', async () => {
+  const dir = target('same-flavor-modified');
+  await initProject({ dir, install: false, browser: 'html' });
+  const entry = join(browserDir(dir), 'src/app.ts');
+  const originalHash = ownership(dir).files?.['src/app.ts'];
+  const edited = '// a local change\nexport const edited = true;\n';
+  writeFileSync(entry, edited);
+
+  const report = await initProject({ dir, install: false, browser: 'html', force: true });
+
+  expect(readFileSync(entry, 'utf8')).toBe(edited);
+  expect(report.retained).toContain(browserPath('src/app.ts'));
+  expect(initNextSteps(report)).toContain(browserPath('src/app.ts'));
+  // The old hash stays recorded: the edit is still recognizable next time.
+  expect(ownership(dir).files?.['src/app.ts']).toBe(originalHash);
+  expect(ownership(dir).files?.['src/app.ts']).not.toBe(browserFileDigest(edited));
+});
+
+it('keeps a modified generated page when --no-browser retires the flavor', async () => {
+  const dir = target('no-browser-modified');
+  await initProject({ dir, install: false, browser: 'html' });
+  const entry = join(browserDir(dir), 'src/app.ts');
+  const edited = '// keep this through retirement\nexport const edited = true;\n';
+  writeFileSync(entry, edited);
+
+  const report = await initProject({ dir, install: false, browser: false, force: true });
+
+  expect(readFileSync(entry, 'utf8')).toBe(edited);
+  expect(report.retained).toContain(browserPath('src/app.ts'));
+  // Every untouched generated file is still retired.
+  expect(existsSync(join(browserDir(dir), 'package.json'))).toBe(false);
+  expect(existsSync(join(browserDir(dir), 'index.html'))).toBe(false);
+  expect(existsSync(join(browserDir(dir), BROWSER_OWNERSHIP_FILE))).toBe(false);
+  expect(manifest(dir)).not.toContain('cef_url');
+});
+
+it('keeps a modified previous-flavor file on a switch and reports it', async () => {
+  const dir = target('switch-modified-stale');
+  await initProject({ dir, install: false, browser: 'html' });
+  const stale = join(browserDir(dir), 'src/app.ts');
+  const edited = '// html only\nexport const edited = true;\n';
+  writeFileSync(stale, edited);
+
+  const report = await initProject({ dir, install: false, browser: 'react', force: true });
+
+  expect(readFileSync(stale, 'utf8')).toBe(edited);
+  expect(report.retained).toContain(browserPath('src/app.ts'));
+  expect(existsSync(join(browserDir(dir), 'src/App.tsx'))).toBe(true);
+  expect(ownership(dir).flavor).toBe('react');
+  expect(ownership(dir).files?.['src/app.ts']).toBeUndefined();
+});
+
+it('keeps a legacy HTML hand-written bridge on --no-browser and removes only matching template files', async () => {
+  const dir = target('legacy-bridge');
+  await initProject({ dir, install: false, browser: 'html' });
+  // A project scaffolded before ownership records existed: delete the record
+  // and put back an app plus a hand-written helper the old template never had.
+  rmSync(join(browserDir(dir), BROWSER_OWNERSHIP_FILE));
+  const legacyApp = [
+    'export function startApp(mount: HTMLElement): void {',
+    "  mp.events.on('gamemode:sendToCef', (text: string) => {",
+    '    mount.textContent = text;',
+    '  });',
+    '}',
+    '',
+  ].join('\n');
+  const handWrittenBridge = [
+    '// kept by the user, not generated by the old HTML template',
+    'export function onCefMessage(listener: (text: string) => void): () => void {',
+    "  mp.events.on('gamemode:sendToCef', listener);",
+    "  return () => mp.events.off('gamemode:sendToCef', listener);",
+    '}',
+    '',
+  ].join('\n');
+  const custom = 'export const custom = true;\n';
+  writeFileSync(join(browserDir(dir), 'src/app.ts'), legacyApp);
+  writeFileSync(join(browserDir(dir), 'src/bridge.ts'), handWrittenBridge);
+  writeFileSync(join(browserDir(dir), 'src/custom.ts'), custom);
+
+  const report = await initProject({ dir, install: false, browser: false, force: true });
+
+  // The only evidence of ownership is an exact match with a known template
+  // file, so both changed sources survive retirement.
+  expect(readFileSync(join(browserDir(dir), 'src/bridge.ts'), 'utf8')).toBe(handWrittenBridge);
+  expect(readFileSync(join(browserDir(dir), 'src/app.ts'), 'utf8')).toBe(legacyApp);
+  expect(readFileSync(join(browserDir(dir), 'src/custom.ts'), 'utf8')).toBe(custom);
+  expect(report.retained).toEqual(expect.arrayContaining([
+    browserPath('src/app.ts'), browserPath('src/bridge.ts'), browserPath('src/custom.ts'),
+  ]));
+  // Files that still hash to the known template are retired.
+  expect(existsSync(join(browserDir(dir), 'src/style.css'))).toBe(false);
+  expect(existsSync(join(browserDir(dir), 'package.json'))).toBe(false);
+  expect(manifest(dir)).not.toContain('cef_url');
+});
+
+it('does not adopt or retire an unlisted file even when it equals today’s template', async () => {
+  const dir = target('unlisted-template-match');
+  await initProject({ dir, install: false, browser: 'html' });
+  const record = ownership(dir);
+  const marker = join(browserDir(dir), BROWSER_OWNERSHIP_FILE);
+  const file = 'src/bridge.ts';
+  const existing = readFileSync(join(browserDir(dir), file), 'utf8');
+  delete record.files![file];
+  writeFileSync(marker, JSON.stringify(record));
+
+  const refreshed = await initProject({ dir, install: false, browser: 'html', force: true });
+  expect(refreshed.retained).toContain(browserPath(file));
+  expect(ownership(dir).files).not.toHaveProperty(file);
+
+  await initProject({ dir, install: false, browser: false, force: true });
+  expect(readFileSync(join(browserDir(dir), file), 'utf8')).toBe(existing);
+});
+
+it('refuses a switch that would overwrite a modified generated file', async () => {
+  const dir = target('switch-modified-conflict');
+  await initProject({ dir, install: false, browser: 'html' });
+  const manifestFile = join(browserDir(dir), 'package.json');
+  const pkg = JSON.parse(readFileSync(manifestFile, 'utf8')) as Record<string, unknown>;
+  pkg['description'] = 'a local note';
+  writeFileSync(manifestFile, `${JSON.stringify(pkg, null, 2)}\n`);
+  const before = readFileSync(manifestFile, 'utf8');
+
+  await expect(initProject({ dir, install: false, browser: 'react', force: true }))
+    .rejects.toThrow(/init\.write.*package\.json/i);
+  expect(readFileSync(manifestFile, 'utf8')).toBe(before);
+  expect(existsSync(join(browserDir(dir), 'src/app.ts'))).toBe(true);
+});
+
+it('recognizes the prior flavor from the ownership record when package.json is edited', async () => {
+  const dir = target('ownership-recognizes-flavor');
+  await initProject({ dir, install: false, browser: 'svelte' });
+  const packageFile = join(browserDir(dir), 'package.json');
+  const pkg = JSON.parse(readFileSync(packageFile, 'utf8')) as Record<string, unknown>;
+  pkg['description'] = 'still svelte';
+  writeFileSync(packageFile, `${JSON.stringify(pkg, null, 2)}\n`);
+
+  const answers = await resolveInitAnswers(
+    { dir, force: true, noInput: true },
+    silentPrompter,
+  );
+
+  expect(answers.browser).toBe('svelte');
+});
+
+it('keeps a non-record file at the ownership path on --no-browser', async () => {
+  const dir = target('ownership-no-browser-user-file');
+  await initProject({ dir, install: false, browser: 'html' });
+  const record = join(browserDir(dir), BROWSER_OWNERSHIP_FILE);
+  const userFile = 'hand-written notes, not a record\n';
+  writeFileSync(record, userFile);
+
+  const report = await initProject({ dir, install: false, browser: false, force: true });
+
+  expect(readFileSync(record, 'utf8')).toBe(userFile);
+  expect(report.retained).toContain(browserPath(BROWSER_OWNERSHIP_FILE));
+  expect(report.retained).toContain(browserPath('package.json'));
+  expect(existsSync(join(browserDir(dir), 'package.json'))).toBe(true);
+  expect(manifest(dir)).not.toContain('cef_url');
+});
+
+it('refuses to overwrite a file that is not an ownership record', async () => {
+  const dir = target('ownership-user-file');
+  await initProject({ dir, install: false, browser: 'html' });
+  const record = join(browserDir(dir), BROWSER_OWNERSHIP_FILE);
+  writeFileSync(record, 'this is a user file, not a record\n');
+
+  await expect(initProject({ dir, install: false, browser: 'html', force: true }))
+    .rejects.toThrow(/init\.write.*ownership record/i);
+
+  expect(readFileSync(record, 'utf8')).toBe('this is a user file, not a record\n');
+  expect(existsSync(join(browserDir(dir), 'src/app.ts'))).toBe(true);
+});
+
+it('refuses to write the ownership record through a symlink', async () => {
+  const dir = target('ownership-symlink');
+  await initProject({ dir, install: false, browser: 'html' });
+  const record = join(browserDir(dir), BROWSER_OWNERSHIP_FILE);
+  const outside = join(TEMP, 'ownership-outside.json');
+  const original = readFileSync(record, 'utf8');
+  writeFileSync(outside, original);
+  rmSync(record);
+  symlinkSync(outside, record);
+
+  await expect(initProject({ dir, install: false, browser: 'html', force: true }))
+    .rejects.toThrow(/init\.write.*ownership record/i);
+
+  expect(readFileSync(outside, 'utf8')).toBe(original);
+  expect(lstatSync(record).isSymbolicLink()).toBe(true);
+  expect(existsSync(join(browserDir(dir), 'src/app.ts'))).toBe(true);
 });
 
 it.skipIf(process.platform === 'win32')(

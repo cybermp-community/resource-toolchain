@@ -117,13 +117,15 @@ Commands:
   download     Fetch the CyberMP server binaries for server.platforms into
                workDir/mp/<platform>.
   run          Start the downloaded server with the project as its cwd.
-  pack <name>  Build one local source addon into a publishable prebuilt
-               package directory (default <workDir>/pack/<name>): every file
+  pack <name>  Build one local source addon into a staged prebuilt package
+               directory (default <workDir>/pack/<name>): every file
                resource.toml references, client/server bundles, the browser
                page and a distribution package.json validated as prebuilt.
+               The staged directory is not verified for publication: npm can
+               omit a file the manifest names. Pass --tarball to also build
+               and verify the archive, the verified artifact to publish.
                --dry-run prints that package.json and the file list and writes
-               no package (the browser build still runs); --tarball runs
-               \`<pm> pack\` in the result.
+               no package (the browser build still runs).
 
 Options:
   --template=<name>    Project template to render (init; default: project-default).
@@ -166,7 +168,10 @@ Options:
                        <workDir>/pack/<name>).
   --name=<package>     npm name of the packed package (pack; default: the name
                        of the addon's own package.json).
-  --tarball            Run \`<pm> pack\` in the packed directory (pack).
+  --tarball            Also run \`<pm> pack\` in the packed directory, compare
+                       the real archive with the staged files and report it as
+                       the verified artifact to publish (pack). Without it the
+                       directory is staged only, not verified for publication.
   --dry-run            Print the file list and distribution package.json (pack);
                        no package is written, but the browser build still runs.
   --progress=<mode>    Progress on stderr: auto (a live line on a terminal,
@@ -728,8 +733,16 @@ async function runPack(args: string[], flags: Flags): Promise<void> {
       return;
     }
 
-    const tarball = report.tarball === undefined ? '' : ` (tarball ${report.tarball})`;
-    process.stdout.write(`packed ${name} into ${report.dir}${tarball}\n`);
+    if (report.tarball !== undefined) {
+      process.stdout.write(
+        `packed ${name} into ${report.dir} (tarball ${report.tarball}, verified for publication)\n`,
+      );
+      return;
+    }
+    process.stdout.write(
+      `staged ${name} into ${report.dir} (not verified for publication; ` +
+        'rerun with --tarball for a verified archive)\n',
+    );
   } catch (error) {
     progress.fail();
     throw error;

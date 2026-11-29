@@ -7,15 +7,16 @@
  *
  * These tests execute the generated files rather than a paraphrase of them.
  * The html flavor is compiled with this repository's TypeScript compiler and
- * run against a minimal DOM; the other three cannot be typechecked offline
- * without React/Vue/Svelte installed, so their shared bridge module and entry
- * wiring are checked statically (the bridge is byte-identical across flavors).
+ * run against a minimal DOM. Framework entry wiring is checked statically.
+ * With a warmed npm cache, CYBERMP_TEST_OFFLINE_VUE=1 also runs the generated
+ * Vue package's stock typecheck without contacting the registry.
  */
 import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -249,6 +250,37 @@ describe('browser templates', () => {
     // The helper guards the optional global before reading it.
     expect(reference).toContain('typeof mp');
   });
+
+  it('declares the Node types needed by the generated Vue Vite config', () => {
+    const pkg = JSON.parse(readFileSync(join(browserDir('vue'), 'package.json'), 'utf8')) as {
+      devDependencies: Record<string, string>;
+    };
+
+    expect(pkg.devDependencies['@types/node']).toBeTruthy();
+  });
+
+  it.skipIf(process.env.CYBERMP_TEST_OFFLINE_VUE !== '1')(
+    'runs the generated Vue package stock typecheck with cached dependencies',
+    () => {
+      const dir = browserDir('vue');
+      const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+      const runNpm = (...args: string[]) => {
+        const result = spawnSync(npm, args, {
+          cwd: dir,
+          encoding: 'utf8',
+          shell: process.platform === 'win32',
+          timeout: 30_000,
+        });
+        expect(result.status, `${result.error ?? ''}\n${result.stdout}${result.stderr}`).toBe(0);
+      };
+      runNpm('install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund');
+      const scope = join(dir, 'node_modules', '@cybermp-community');
+      mkdirSync(scope, { recursive: true });
+      symlinkSync(dirname(BASE_CONFIG), join(scope, 'resource-builder'), 'junction');
+      runNpm('run', 'typecheck');
+    },
+    65_000,
+  );
 
   it('typechecks the generated untyped html program', () => {
     const dir = browserDir('html');

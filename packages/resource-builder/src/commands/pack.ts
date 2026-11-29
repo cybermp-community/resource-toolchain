@@ -1,6 +1,6 @@
 /**
- * `cybermp pack` — turn one resolved source addon into a publishable prebuilt
- * package directory.
+ * `cybermp pack` — turn one resolved source addon into a staged prebuilt
+ * package directory, optionally verified as an npm archive.
  *
  * A source addon is a workspace of realm packages plus a `resource.toml`; npm
  * cannot publish that as something another project can install as an addon,
@@ -31,19 +31,27 @@
  *    anything is swapped: npm's own dry-run file list is compared with the
  *    distribution `files`, and the real archive is listed (never extracted) so
  *    an always-ignored file such as `.npmrc` cannot produce a package that
- *    claims to be complete but is not;
+ *    claims to be complete but is not. Without `--tarball` the directory is
+ *    staged only; the report says so, because npm's inclusion rules were not
+ *    checked;
  * 6. only then is a dedicated `.cybermp-pack.json` marker written and the
  *    staging directory moved to `<workDir>/pack/<name>` (or the `--out`
- *    directory). A previous output at the destination is renamed aside, not
- *    deleted; it is restored if the swap fails and removed only after the new
- *    package is in place.
+ *    directory). The marker records a sha256 inventory of every generated file
+ *    — the distribution `package.json` and, with `--tarball`, the archive
+ *    included, but never the marker itself. A previous output at the
+ *    destination is renamed aside, not deleted; it is restored if the swap
+ *    fails and removed only after the new package is in place.
  *
  * A destination may only be replaced when it carries the marker with a
- * supported `format` and the same `addon` name. The project root, the source
- * addon, its realm directories, any parent of the source addon, and any path
- * that resolves to one of them through a symlink are refused. The destination
- * itself may not be a symlink, so a destructive move never follows one. No
- * recursive removal of a destination is performed.
+ * supported `format`, the same `addon` name, and a directory that still
+ * matches the recorded inventory exactly: an added, modified or missing file
+ * (or a non-regular entry) refuses the pack before anything moves, so unknown
+ * files are preserved. A format-1 marker is refused as legacy because it never
+ * recorded its contents. The project root, the source addon, its realm
+ * directories, any parent of the source addon, and any path that resolves to
+ * one of them through a symlink are refused. The destination itself may not be
+ * a symlink, so a destructive move never follows one. No recursive removal of
+ * a destination is performed.
  *
  * The staging directory shares nothing with a build: no `resourcesDir`, no
  * `server.toml`, no `built.json` registry and no `.addons.json` record is read
@@ -57,12 +65,15 @@
  * manifest path absent from the assembled tree), `pack.empty-pattern` (a
  * `file` glob with no regular-file match), `pack.reserved-path` (a manifest
  * entry naming pack metadata), `pack.bad-out`, `pack.out-exists`,
- * `pack.move`, `pack.tarball`, plus `manifest.*` from the manifest parser,
- * `build.*` from the local build, the validator's own codes on a rejected
- * package, and `pm.missing` / `pm.failed` from `--tarball`.
+ * `pack.legacy-output` (format-1 output with no recorded inventory),
+ * `pack.ownership` (a marked destination whose contents no longer match its
+ * inventory), `pack.move`, `pack.tarball`, plus `manifest.*` from the manifest
+ * parser, `build.*` from the local build, the validator's own codes on a
+ * rejected package, and `pm.missing` / `pm.failed` from `--tarball`.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
+  createReadStream,
   existsSync,
   lstatSync,
   readFileSync,
@@ -114,7 +125,7 @@ import { resolveProject } from '../project.js';
 const PACK_MARKER = '.cybermp-pack.json';
 
 /** The only marker layout this version knows how to replace. */
-const PACK_FORMAT = 1;
+const PACK_FORMAT = 2;
 
 /** `package.json` is distribution metadata, never shippable addon content. */
 const PACKAGE_JSON = 'package.json';
@@ -149,6 +160,12 @@ export interface PackReport {
   files: string[];
   /** Absolute path of the tarball when `--tarball` ran and produced one. */
   tarball?: string;
+  /**
+   * `staged` when the directory was assembled but the package manager's
+   * inclusion rules were not checked; `verified` when `--tarball` produced and
+   * checked the archive. Only a verified artifact is safe to publish.
+   */
+  publication: 'staged' | 'verified';
   /**
    * The distribution `package.json` that was written — or that a dry run would
    * write. It is part of the report so `--dry-run` can print the manifest
@@ -206,7 +223,7 @@ async function runPack(
   const destination =
     options.out === undefined ? join(packRoot, addon.name) : resolve(config.root, options.out);
 
-  const target = assertDestinationSafe(config, addon, destination);
+  const target = await assertDestinationSafe(config, addon, destination);
 
   const destinationParent = dirname(target);
   await mkdir(destinationParent, { recursive: true });
@@ -244,7 +261,7 @@ async function runPack(
 
     if (options.dryRun === true) {
       progress?.done(`would pack ${addon.name} (${files.length} files)`);
-      return { dir: destination, files, packageJson };
+      return { dir: destination, files, packageJson, publication: 'staged' };
     }
 
     let tarball: string | undefined;
@@ -254,19 +271,32 @@ async function runPack(
       tarball = join(destination, name);
     }
 
-    // The marker is written only after every check has passed: a partial or
-    // rejected stage must never claim ownership of a directory.
-    await writeMarker(staging, addon);
+    // The marker records a sha256 inventory of everything this pack generated
+    // (the distribution `package.json` and the verified tarball included) so
+    // the next pack can prove the directory still holds exactly that output.
+    // It is written only after every check has passed and is never part of its
+    // own inventory: a partial or rejected stage must not claim ownership.
+    const inventory = await fileInventory(staging);
+    await writeMarker(staging, addon, inventory);
     // Recheck immediately before the move: another pack (or anything else)
     // may have changed the destination while this one was assembling.
-    if (assertDestinationSafe(config, addon, destination) !== target) {
+    if ((await assertDestinationSafe(config, addon, destination)) !== target) {
       throw new BuilderError('pack.bad-out', `\`${destination}\` changed location while packing`);
     }
-    await publish(staging, target, addon.name);
+    await publish(staging, target, addon);
 
-    const report: PackReport = { dir: destination, files, packageJson };
+    const report: PackReport = {
+      dir: destination,
+      files,
+      packageJson,
+      publication: tarball === undefined ? 'staged' : 'verified',
+    };
     if (tarball !== undefined) report.tarball = tarball;
-    progress?.done(`packed ${addon.name} into ${destination}`);
+    if (report.publication === 'verified') {
+      progress?.done(`packed ${addon.name} into ${destination}`);
+    } else {
+      progress?.done(`staged ${addon.name} into ${destination} (not verified for publication)`);
+    }
     return report;
   } finally {
     // Only this pack's unique staging root is removed; the destination is
@@ -695,19 +725,34 @@ function normalizeArchivePath(path: string): string {
   return path.startsWith('package/') ? path.slice('package/'.length) : path;
 }
 
-/** The marker that proves a destination is previous pack output. */
+/**
+ * The marker that proves a destination is previous pack output.
+ *
+ * `files` is the generated inventory: every regular file this pack wrote,
+ * package-relative and `/`-separated, with its sha256. It includes the
+ * distribution `package.json` and, when `--tarball` ran, the archive. The
+ * marker itself is never listed: it is state, not generated content, and a
+ * self-referential hash cannot be verified.
+ */
 interface PackMarker {
   format: number;
   addon: string;
   version: string;
+  /** Present for format {@link PACK_FORMAT}; absent in legacy format 1. */
+  files?: Record<string, string>;
 }
 
-/** Write the marker after validation; it is not part of the published files. */
-async function writeMarker(staging: string, addon: ResolvedAddon): Promise<void> {
+/** Write the marker (with its inventory) after validation; it is not published. */
+async function writeMarker(
+  staging: string,
+  addon: ResolvedAddon,
+  files: Record<string, string>,
+): Promise<void> {
   const marker: PackMarker = {
     format: PACK_FORMAT,
     addon: addon.name,
     version: addon.version,
+    files: sortRecord(files),
   };
   await writeFile(join(staging, PACK_MARKER), `${JSON.stringify(marker, null, 2)}\n`, { flag: 'wx' });
 }
@@ -715,6 +760,11 @@ async function writeMarker(staging: string, addon: ResolvedAddon): Promise<void>
 /**
  * Read the ownership marker of `dir`, or `undefined` when it is missing,
  * malformed, or reached through anything but a real directory and regular file.
+ *
+ * A legacy format-1 marker is returned without `files` so the caller can refuse
+ * it with an explanation instead of treating it as a hand-managed directory.
+ * A format-2 marker with an invalid inventory is unreadable: it cannot prove
+ * ownership, so it must not authorize a replacement.
  */
 function readPackMarker(dir: string): PackMarker | undefined {
   try {
@@ -726,14 +776,83 @@ function readPackMarker(dir: string): PackMarker | undefined {
     const format = parsed['format'];
     const addon = parsed['addon'];
     const version = parsed['version'];
-    if (typeof format !== 'number' || typeof addon !== 'string' || typeof version !== 'string') {
+    if (
+      typeof format !== 'number' ||
+      !Number.isInteger(format) ||
+      typeof addon !== 'string' ||
+      addon === '' ||
+      typeof version !== 'string'
+    ) {
       return undefined;
     }
     if (version === '') return undefined;
-    return { format, addon, version };
+    if (format !== PACK_FORMAT) return { format, addon, version };
+    const files = parsed['files'];
+    if (!isInventory(files)) return undefined;
+    return { format, addon, version, files };
   } catch {
     return undefined;
   }
+}
+
+/** Every regular file under `root`, `/`-separated, without the marker. */
+async function fileInventory(root: string): Promise<Record<string, string>> {
+  const { files, unexpected } = await scanTree(root);
+  const unsupported = [...unexpected, ...Object.keys(files).filter((path) => !isInventoryPath(path))];
+  const detail = inventoryDetail('unexpected', unsupported);
+  if (detail !== undefined) {
+    throw new BuilderError('pack.ownership', `cannot record ownership of the staged output (${detail})`);
+  }
+  return files;
+}
+
+/** A directory scan: generated-file hashes plus entries pack could not own. */
+interface TreeScan {
+  /** Relative path -> sha256 for every regular file except the marker. */
+  files: Record<string, string>;
+  /** Entries that are not regular files (a symlink, socket, …). */
+  unexpected: string[];
+}
+
+/**
+ * Hash every regular file under `root` and record non-file entries.
+ *
+ * The walk never follows a symlink: `Dirent.isDirectory()` is false for one, so
+ * it is recorded as unexpected rather than letting a checked directory point
+ * somewhere else. The marker is excluded from both files and extras because it
+ * is the record being compared, not generated content.
+ */
+async function scanTree(root: string): Promise<TreeScan> {
+  const files: Record<string, string> = Object.create(null);
+  const unexpected: string[] = [];
+
+  const walk = async (prefix: string): Promise<void> => {
+    const absolute = prefix === '' ? root : join(root, ...prefix.split('/'));
+    const entries = await readdir(absolute, { withFileTypes: true });
+    entries.sort((left, right) => compareStrings(left.name, right.name));
+    for (const entry of entries) {
+      const path = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
+      if (entry.isDirectory()) {
+        await walk(path);
+      } else if (path === PACK_MARKER) {
+        continue;
+      } else if (entry.isFile()) {
+        files[path] = await sha256File(join(root, ...path.split('/')));
+      } else {
+        unexpected.push(path);
+      }
+    }
+  };
+
+  await walk('');
+  return { files, unexpected };
+}
+
+/** sha256 of one file, lower-case hex: the inventory's unit of ownership. */
+async function sha256File(path: string): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest('hex');
 }
 
 /** Every regular file under `root`, `/`-separated and sorted; `package.json` excluded. */
@@ -761,17 +880,19 @@ async function listFiles(root: string): Promise<string[]> {
  * Refuse a destination that could destroy the project, an addon source or a
  * hand-managed tree.
  *
- * Ownership is the marker, not the presence of a `package.json`: any directory
- * can have one. A destination that resolves to the project root, the source
- * addon, one of its realm directories, or any parent of the source addon is
- * refused through both its lexical path and its real path, so a symlink alias
- * cannot defeat the check. The destination itself may not be a symlink.
+ * Ownership is the marker plus the exact generated inventory it recorded, not
+ * the presence of a `package.json`: any directory can have one, and a marker
+ * copied from another pack names files that are not here. A destination that
+ * resolves to the project root, the source addon, one of its realm directories,
+ * or any parent of the source addon is refused through both its lexical path
+ * and its real path, so a symlink alias cannot defeat the check. The destination
+ * itself may not be a symlink.
  */
-function assertDestinationSafe(
+async function assertDestinationSafe(
   config: ProjectConfig,
   addon: ResolvedAddon,
   destination: string,
-): string {
+): Promise<string> {
   const target = resolve(destination);
   const info = lstatOrUndefined(target);
   if (info?.isSymbolicLink() === true) {
@@ -818,43 +939,100 @@ function assertDestinationSafe(
 
   if (info === undefined) return targetCanon;
 
-  const marker = readPackMarker(target);
+  await assertOwnership(target, destination, addon.name);
+  return targetCanon;
+}
+
+/**
+ * Refuse `dir` unless it is this addon's pack output and still holds exactly
+ * the files the marker recorded.
+ *
+ * Format 1 recorded no inventory; it cannot prove ownership of the directory's
+ * contents, so it gets its own actionable refusal instead of a generic
+ * "not pack output". A destination with added, modified or missing files — or
+ * with an entry that is not a regular file — is refused before anything is
+ * moved, which preserves every byte someone may have put there.
+ */
+async function assertOwnership(dir: string, display: string, addonName: string): Promise<void> {
+  const marker = readPackMarker(dir);
   if (marker === undefined) {
     throw new BuilderError(
       'pack.out-exists',
-      `\`${destination}\` exists but is not previous pack output (no ${PACK_MARKER} marker); ` +
-        'move it or pass another --out',
+      `\`${display}\` exists but is not previous pack output (no readable ` +
+        `${PACK_MARKER} marker); move it or pass another --out`,
+    );
+  }
+  if (marker.format < PACK_FORMAT) {
+    throw new BuilderError(
+      'pack.legacy-output',
+      `\`${display}\` is pack output in format ${marker.format}, which did not record the files ` +
+        'it generated, so this builder cannot prove it owns the directory; move or remove it ' +
+        '(or pass another --out) and pack again',
     );
   }
   if (marker.format !== PACK_FORMAT) {
     throw new BuilderError(
       'pack.out-exists',
-      `\`${destination}\` is pack output in format ${marker.format}; ` +
+      `\`${display}\` is pack output in format ${marker.format}; ` +
         `this builder replaces format ${PACK_FORMAT} only`,
     );
   }
-  if (marker.addon !== addon.name) {
+  if (marker.addon !== addonName) {
     throw new BuilderError(
       'pack.out-exists',
-      `\`${destination}\` is pack output of addon \`${marker.addon}\`, not \`${addon.name}\`; ` +
+      `\`${display}\` is pack output of addon \`${marker.addon}\`, not \`${addonName}\`; ` +
         'pass another --out',
     );
   }
-  return targetCanon;
+
+  const recorded = marker.files ?? {};
+  const scan = await scanTree(dir);
+  const missing: string[] = [];
+  const modified: string[] = [];
+  for (const [path, hash] of Object.entries(recorded)) {
+    const actual = scan.files[path];
+    if (actual === undefined) missing.push(path);
+    else if (actual !== hash) modified.push(path);
+  }
+  const added = Object.keys(scan.files).filter((path) => !Object.hasOwn(recorded, path));
+  const details = [
+    inventoryDetail('added', added),
+    inventoryDetail('modified', modified),
+    inventoryDetail('missing', missing),
+    inventoryDetail('unexpected', scan.unexpected),
+  ].filter((detail): detail is string => detail !== undefined);
+
+  if (details.length === 0) return;
+
+  throw new BuilderError(
+    'pack.ownership',
+    `\`${display}\` is previous pack output of addon \`${addonName}\`, but its contents no longer ` +
+      `match the recorded inventory (${details.join('; ')}); this builder will not replace ` +
+      'files it cannot prove it generated. Move it or pass another --out',
+  );
+}
+
+/** `label a, b, c` for an ownership diagnostic, bounded for a huge directory. */
+function inventoryDetail(label: string, paths: readonly string[]): string | undefined {
+  if (paths.length === 0) return undefined;
+  const sorted = [...paths].sort(compareStrings);
+  const shown = sorted.slice(0, 8).join(', ');
+  const rest = sorted.length - 8;
+  return rest > 0 ? `${label} ${shown}, … (+${rest} more)` : `${label} ${shown}`;
 }
 
 /**
  * Move the assembled tree into place without deleting the previous output
  * first.
  *
- * An existing destination is renamed to a unique sibling. Its marker is read
- * again at that new path: if a concurrent writer replaced it between the guard
- * and this rename, the directory is restored and the pack fails instead of
- * deleting something it does not own. The backup is removed only after the new
- * tree is in place; if the swap or a restore fails, the backup is kept and its
- * path is reported.
+ * An existing destination is renamed to a unique sibling and its marker and
+ * recorded inventory are checked again at that new path: if a concurrent writer
+ * replaced or edited it between the guard and this rename, the directory is
+ * restored and the pack fails instead of deleting something it cannot prove it
+ * generated. The backup is removed only after the new tree is in place; if the
+ * swap or a restore fails, the backup is kept and its path is reported.
  */
-async function publish(staging: string, destination: string, addonName: string): Promise<void> {
+async function publish(staging: string, destination: string, addon: ResolvedAddon): Promise<void> {
   const backup = uniqueSibling(destination, 'backup');
   let previousMoved = false;
 
@@ -873,20 +1051,21 @@ async function publish(staging: string, destination: string, addonName: string):
   }
 
   if (previousMoved) {
-    const marker = readPackMarker(backup);
-    if (marker === undefined || marker.format !== PACK_FORMAT || marker.addon !== addonName) {
+    try {
+      await assertOwnership(backup, backup, addon.name);
+    } catch (error) {
+      const detail = errorDetail(error);
       const restored = await restore(backup, destination);
       if (!restored) {
         throw new BuilderError(
-          'pack.out-exists',
-          `\`${destination}\` changed while packing and is not owned by addon ` +
-            `\`${addonName}\`; its previous contents are kept at \`${backup}\``,
+          'pack.ownership',
+          `\`${destination}\` changed while packing (${detail}); its previous contents are ` +
+            `kept at \`${backup}\``,
         );
       }
       throw new BuilderError(
-        'pack.out-exists',
-        `\`${destination}\` changed while packing and is not owned by addon \`${addonName}\`; ` +
-          'it was left untouched',
+        'pack.ownership',
+        `\`${destination}\` changed while packing (${detail}); it was left untouched`,
       );
     }
   }
@@ -1060,10 +1239,46 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** A marker inventory: non-empty package-relative paths and 64-char hashes. */
+function isInventory(value: unknown): value is Record<string, string> {
+  if (!isRecord(value)) return false;
+  for (const [path, hash] of Object.entries(value)) {
+    if (!isInventoryPath(path)) return false;
+    if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) return false;
+  }
+  return true;
+}
+
+/** A path a marker may record: relative, `/`-separated, not the marker itself. */
+function isInventoryPath(path: string): boolean {
+  if (path === '' || path === PACK_MARKER || path.startsWith('/') || path.includes('\\')) {
+    return false;
+  }
+  return path.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..');
+}
+
+/** A copy of `record` with code-unit-sorted keys, so the marker is stable. */
+function sortRecord(record: Record<string, string>): Record<string, string> {
+  const sorted: Record<string, string> = Object.create(null);
+  for (const path of Object.keys(record).sort(compareStrings)) {
+    const hash = record[path];
+    if (hash !== undefined) sorted[path] = hash;
+  }
+  return sorted;
+}
+
 function isErrno(error: unknown, code: string): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === code;
 }
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** A {@link BuilderError}'s message without the `code: ` prefix. */
+function errorDetail(error: unknown): string {
+  if (error instanceof BuilderError) {
+    return error.message.slice(error.code.length + 2);
+  }
+  return errorMessage(error);
 }

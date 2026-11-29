@@ -21,10 +21,16 @@
  * 5. `<pm> install` runs unless `install: false`.
  *
  * A `force` refresh is not a wipe: it overwrites the files the template names
- * and keeps every other file. On the browser realm, only the previous flavor's
- * own template files are replaced when the flavor changes; an omitted browser
- * option keeps the choice the project already made rather than silently
- * switching to `html`.
+ * and keeps every other file. On the browser realm, the generated package
+ * carries an ownership record (`.cybermp-browser.json`: relative path + sha256,
+ * see `scaffold/browserOwnership.ts`). A refresh replaces or retires only a
+ * path that record proves was generated and the user left unchanged; a
+ * scaffold from before the record existed falls back to an exact byte match
+ * with the same path in the previous flavor's template. Kept files are
+ * reported, never silently overwritten or deleted, and a flavor switch that
+ * needs a user-modified path refuses with `init.write` instead. An omitted
+ * browser option keeps the choice the project already made rather than
+ * silently switching to `html`.
  *
  * Steps 1–2 write nothing, and the target directory is not even created for a
  * project that fails them; a rejected invocation leaves the filesystem exactly
@@ -65,6 +71,13 @@ import {
 } from '../addons/sources/npm.js';
 import { BuilderError } from '../errors.js';
 import { renderBrowserFlavor, type BrowserFlavor } from '../scaffold/browser.js';
+import {
+  BROWSER_OWNERSHIP_FILE,
+  browserFileDigest,
+  browserOwnershipText,
+  parseBrowserOwnership,
+  type BrowserOwnership,
+} from '../scaffold/browserOwnership.js';
 import { renderTemplate } from '../scaffold/render.js';
 import {
   packageRoot,
@@ -191,6 +204,11 @@ export interface InitReport {
   packageManager: PackageManager;
   /** Whether `<pm> install` ran. */
   installed: boolean;
+  /**
+   * Browser files the refresh kept because the scaffold could not prove it
+   * generated their current contents. Paths are relative to the project root.
+   */
+  retained: readonly string[];
 }
 
 /**
@@ -219,13 +237,23 @@ export async function initProject(options: InitOptions): Promise<InitReport> {
   const packageManager = initPackageManager(target, options.pm);
   const template = templateDirectory(options.template ?? DEFAULT_TEMPLATE);
   const pins = resolveTypePins(TYPED_REALMS, options.types);
-  const previous = await existingBrowserChoice(target);
+  // Read once: the ownership record names the prior flavor even when the user
+  // edited the browser package, and the same record authorizes the refresh.
+  const ownership = await readBrowserOwnership(target);
+  const previous = await existingBrowserChoiceFrom(target, ownership);
   const browser = options.browser ?? previous ?? DEFAULT_BROWSER_FLAVOR;
   const managerVersion = probeVersion(packageManager);
   const vars = templateVars(name, packageManager, managerVersion, pins, browser);
 
   await prepareTarget(target, options.force === true);
-  const browserUpdate = await stageBrowserUpdate(target, name, pins, previous, browser);
+  const browserUpdate = await stageBrowserUpdate(
+    target,
+    name,
+    pins,
+    previous,
+    browser,
+    ownership,
+  );
   try {
     await renderTemplate(template, target, vars);
     await finalizeGamemodeManifest(target, browser);
@@ -243,7 +271,13 @@ export async function initProject(options: InitOptions): Promise<InitReport> {
     });
   }
 
-  return { dir: target, name, packageManager, installed };
+  return {
+    dir: target,
+    name,
+    packageManager,
+    installed,
+    retained: browserUpdate.retained,
+  };
 }
 
 /**
@@ -280,14 +314,23 @@ export function initNextSteps(report: InitReport): string {
   const installed = report.installed
     ? `installed dependencies with ${report.packageManager}`
     : `skipped the install; run \`${report.packageManager} install\` when ready`;
-  return [
+  const lines = [
     `created ${report.name} in ${report.dir} (${installed})`,
     'next steps:',
     '  cybermp download   # fetch the CyberMP server binaries',
     '  cybermp build      # build the addons and rewrite server.toml',
     '  cybermp run        # start the server against this project',
-    '',
-  ].join('\n');
+  ];
+  if (report.retained.length > 0) {
+    lines.push(
+      '',
+      `kept ${report.retained.length} browser file(s) this scaffold does not own or you changed:`,
+      ...report.retained.map((path) => `  ${path}`),
+      'delete them if they are obsolete, or restore the generated copies to refresh them',
+    );
+  }
+  lines.push('');
+  return lines.join('\n');
 }
 
 /**
@@ -528,6 +571,23 @@ function sharedDependencySpec(packageManager: PackageManager): string {
 export async function existingBrowserChoice(
   dir: string,
 ): Promise<BrowserFlavor | false | undefined> {
+  return existingBrowserChoiceFrom(dir, await readBrowserOwnership(dir));
+}
+
+/**
+ * The same lookup with an already-read ownership record.
+ *
+ * The record is the strongest evidence this module has: it was written by a
+ * previous scaffold, so it names the prior flavor even after the user edits
+ * `package.json`. A project without a record falls back to the shape checks of
+ * the shipped package, which is how scaffolds from before the record existed
+ * are still recognized. A customized or incomplete package stays
+ * `undefined` and authorizes no cleanup.
+ */
+async function existingBrowserChoiceFrom(
+  dir: string,
+  ownership: BrowserOwnership | undefined,
+): Promise<BrowserFlavor | false | undefined> {
   const manifest = join(dir, GAMEMODE_MANIFEST);
   try {
     const text = await readFile(manifest, 'utf8');
@@ -535,6 +595,8 @@ export async function existingBrowserChoice(
 
     const browserDir = join(dir, GAMEMODE_BROWSER_DIR);
     if (!(await lstat(browserDir)).isDirectory()) return undefined;
+    if (ownership !== undefined) return ownership.flavor;
+
     const addon = JSON.parse(await readFile(join(dirname(manifest), 'package.json'), 'utf8')) as {
       name?: unknown;
     };
@@ -564,56 +626,243 @@ export async function existingBrowserChoice(
   }
 }
 
+/**
+ * Read the ownership record beside the generated browser package.
+ *
+ * A missing, unreadable or malformed record yields `undefined`: without a
+ * record the only evidence left is an exact template-content match, never an
+ * assumption that a path is disposable.
+ */
+async function readBrowserOwnership(target: string): Promise<BrowserOwnership | undefined> {
+  const file = join(target, GAMEMODE_BROWSER_DIR, BROWSER_OWNERSHIP_FILE);
+  try {
+    // Do not traverse a symlink to read the marker or its enclosing directory.
+    if (await inspectBrowserEntry(target, `${GAMEMODE_BROWSER_DIR}/${BROWSER_OWNERSHIP_FILE}`) !== 'file') {
+      return undefined;
+    }
+    return parseBrowserOwnership(await readFile(file, 'utf8'));
+  } catch {
+    return undefined;
+  }
+}
+
 interface BrowserUpdate {
   dir: string;
   staging?: string;
+  /** Browser-relative paths to move into place. */
   files: readonly string[];
+  /** Browser-relative paths to remove. */
   stale: readonly string[];
+  /** Project-relative paths kept because ownership could not be proven. */
+  retained: readonly string[];
+  /** Inventory text to write, or `false` to remove the record. */
+  ownership: string | false | undefined;
 }
 
-/** Render and stage the replacement before changing any existing files. */
+/**
+ * Decide what the refresh may replace, retire and must keep, then stage every
+ * replacement before touching the project.
+ *
+ * Ownership has three sources, strongest first: the recorded path + sha256,
+ * an exact byte-for-byte match with the same path in the previous flavor's
+ * template (a scaffold from before the record existed), and nothing. Only the
+ * first two authorize a write or a removal. A file the user edited is kept;
+ * on a same-flavor refresh it is simply skipped, while a flavor switch that
+ * needs that path refuses with a clear `init.write` instead of overwriting it.
+ * A path with no evidence that already exists is kept on a same-flavor refresh
+ * and refused when it is a new path for the selected flavor.
+ */
 async function stageBrowserUpdate(
   target: string,
   projectName: string,
   pins: TypePins,
   previous: BrowserFlavor | false | undefined,
   browser: BrowserFlavor | false,
+  ownership: BrowserOwnership | undefined,
 ): Promise<BrowserUpdate> {
   const dir = join(target, GAMEMODE_BROWSER_DIR);
+  const browserState = await inspectBrowserEntry(target, GAMEMODE_BROWSER_DIR);
+  if (browserState !== 'missing' && browserState !== 'directory') {
+    if (browser === false) {
+      return { dir, files: [], stale: [], retained: [GAMEMODE_BROWSER_DIR], ownership: undefined };
+    }
+    throw new BuilderError('init.write', `\`${GAMEMODE_BROWSER_DIR}\` is not a real directory`);
+  }
+  const recordState = await inspectOwnershipRecord(join(dir, BROWSER_OWNERSHIP_FILE));
   const replacement = browser === false ? new Map<string, string>() :
     await renderBrowserTree(browser, projectName, pins);
-  const files = [...replacement.keys()];
-  const owned = typeof previous !== 'string' ? undefined : previous === browser ? replacement :
-    await renderBrowserTree(previous, projectName, pins);
-  const stale = [...(owned?.keys() ?? [])].filter((path) => !replacement.has(path));
+  const previousTemplate = recordState === 'missing' && typeof previous === 'string'
+    ? await renderBrowserTree(previous, projectName, pins)
+    : undefined;
+  const sameFlavor = typeof browser === 'string' && previous === browser;
+  const replacementPaths = new Set(replacement.keys());
+  const install: string[] = [];
+  const retained = new Set<string>();
 
-  for (const path of files) {
-    await assertBrowserFile(
-      target, `${GAMEMODE_BROWSER_DIR}/${path}`, owned?.has(path) ? 'replace' : 'create',
+  for (const path of replacement.keys()) {
+    const relative = `${GAMEMODE_BROWSER_DIR}/${path}`;
+    const state = await inspectBrowserEntry(target, relative);
+    if (state === 'missing') {
+      install.push(path);
+      continue;
+    }
+    if (state !== 'file') {
+      throw new BuilderError(
+        'init.write',
+        `\`${relative}\` has a conflicting path at \`${join(dir, path)}\``,
+      );
+    }
+
+    const digest = browserFileDigest(await readFile(join(dir, path)));
+    const recorded = ownership?.files.get(path);
+    if (recorded === digest) {
+      install.push(path);
+      continue;
+    }
+    if (recorded !== undefined) {
+      if (sameFlavor) {
+        retained.add(relative);
+        continue;
+      }
+      throw new BuilderError(
+        'init.write',
+        `\`${relative}\` was changed from the file this scaffold generated; refusing to ` +
+          'replace it while switching browser flavors — restore it or remove it, then run ' +
+          'init again',
+      );
+    }
+
+    const known = previousTemplate?.get(path);
+    if (known !== undefined && browserFileDigest(known) === digest) {
+      install.push(path);
+      continue;
+    }
+    if (sameFlavor) {
+      retained.add(relative);
+      continue;
+    }
+    throw new BuilderError(
+      'init.write',
+      `\`${relative}\` already exists and was not generated by this scaffold; refusing ` +
+        'to overwrite it',
     );
   }
-  for (const path of stale) {
-    await assertBrowserFile(target, `${GAMEMODE_BROWSER_DIR}/${path}`, 'remove');
+
+  // Retire only what can be proven generated: every recorded missing-from-the-
+  // replacement path, plus legacy template paths whose bytes still match.
+  const stale: string[] = [];
+  const candidates = new Set<string>();
+  for (const path of ownership?.files.keys() ?? []) candidates.add(path);
+  for (const path of previousTemplate?.keys() ?? []) candidates.add(path);
+
+  for (const path of [...candidates].sort()) {
+    if (replacementPaths.has(path)) continue;
+    const relative = `${GAMEMODE_BROWSER_DIR}/${path}`;
+    const state = await inspectBrowserEntry(target, relative);
+    if (state === 'missing') continue;
+    if (state !== 'file') {
+      retained.add(relative);
+      continue;
+    }
+
+    const digest = browserFileDigest(await readFile(join(dir, path)));
+    const recorded = ownership?.files.get(path);
+    const known = previousTemplate?.get(path);
+    if (
+      recorded === digest ||
+      (known !== undefined && browserFileDigest(known) === digest)
+    ) {
+      stale.push(path);
+    } else {
+      retained.add(relative);
+    }
   }
-  if (files.length === 0) return { dir, files, stale };
+
+  if (browserState === 'directory' && ownership === undefined) {
+    const planned = new Set([...install, ...stale, BROWSER_OWNERSHIP_FILE]);
+    for (const path of await listRetainedBrowserEntries(dir, planned)) {
+      retained.add(`${GAMEMODE_BROWSER_DIR}/${path}`);
+    }
+  }
+
+  // Check the record destination before moving any file into place.
+  let record: string | false | undefined;
+  if (browser === false) {
+    if (recordState === 'record') record = false;
+    else if (recordState === 'other') {
+      // Something other than our record lives there; keep and report it.
+      retained.add(`${GAMEMODE_BROWSER_DIR}/${BROWSER_OWNERSHIP_FILE}`);
+    }
+  } else {
+    await assertOwnershipRecordReplaceable(join(dir, BROWSER_OWNERSHIP_FILE));
+    record = browserOwnershipText(
+      browser,
+      nextBrowserOwnership(replacement, new Set(install), ownership),
+    );
+  }
 
   let staging: string | undefined;
   try {
-    staging = await mkdtemp(join(target, '.cybermp-browser-'));
-    for (const [path, text] of replacement) {
-      const file = join(staging, path);
-      await mkdir(dirname(file), { recursive: true });
-      await writeFile(file, text);
+    if (install.length > 0) {
+      staging = await mkdtemp(join(target, '.cybermp-browser-'));
+      for (const path of install) {
+        const text = replacement.get(path);
+        if (text === undefined) throw new Error(`no staged content for \`${path}\``);
+        const file = join(staging, path);
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(file, text);
+      }
     }
-    return { dir, staging, files, stale };
   } catch (error) {
     if (staging !== undefined) await rm(staging, { recursive: true, force: true });
     throw new BuilderError('init.write', `cannot stage browser files: ${errorMessage(error)}`);
   }
+
+  return {
+    dir,
+    staging,
+    files: install,
+    stale,
+    retained: [...retained].sort(),
+    ownership: record,
+  };
 }
 
-/** Move only staged files into place, and then retire obsolete template files. */
-async function installBrowserUpdate({ dir, staging, files, stale }: BrowserUpdate): Promise<void> {
+/**
+ * The record a successful refresh leaves behind.
+ *
+ * Installed files get the hash of what was written. A kept same-flavor file
+ * keeps the hash of the generated bytes it was recorded with, so a later run
+ * still sees it as user-modified rather than silently adopting the edit. A
+ * path the selected flavor does not render is no longer part of the scaffold,
+ * so an entry for it is dropped even when the file itself was kept.
+ */
+function nextBrowserOwnership(
+  replacement: ReadonlyMap<string, string>,
+  installed: ReadonlySet<string>,
+  ownership: BrowserOwnership | undefined,
+): Map<string, string> {
+  const record = new Map<string, string>();
+  for (const [path, text] of replacement) {
+    if (installed.has(path)) {
+      record.set(path, browserFileDigest(text));
+      continue;
+    }
+    const prior = ownership?.files.get(path);
+    if (prior !== undefined) record.set(path, prior);
+  }
+  return record;
+}
+
+/** Move only staged files into place, then retire what was proven generated. */
+async function installBrowserUpdate({
+  dir,
+  staging,
+  files,
+  stale,
+  ownership,
+}: BrowserUpdate): Promise<void> {
+  let removed = false;
   try {
     if (staging !== undefined) {
       for (const path of files) {
@@ -624,8 +873,25 @@ async function installBrowserUpdate({ dir, staging, files, stale }: BrowserUpdat
     }
     for (const path of stale) {
       await rm(join(dir, path), { force: true });
+      removed = true;
     }
-    if (stale.length > 0) await pruneEmptyBrowserDirectories(dir, stale);
+
+    const record = join(dir, BROWSER_OWNERSHIP_FILE);
+    if (ownership === false) {
+      removed = existsSync(record) || removed;
+      await rm(record, { force: true });
+    } else if (ownership !== undefined) {
+      await mkdir(dir, { recursive: true });
+      await assertOwnershipRecordReplaceable(record);
+      await writeFile(record, ownership);
+    }
+
+    if (removed) {
+      const removedPaths = ownership === false
+        ? [...stale, BROWSER_OWNERSHIP_FILE]
+        : stale;
+      await pruneEmptyBrowserDirectories(dir, removedPaths);
+    }
   } catch (error) {
     throw new BuilderError('init.write', `cannot update the browser realm: ${errorMessage(error)}`);
   }
@@ -652,13 +918,90 @@ async function renderBrowserTree(
   });
 }
 
-/** Refuse to traverse links or replace a directory with a template file. */
-async function assertBrowserFile(
+/** Enumerate legacy leftovers without following links or expanding dependencies. */
+async function listRetainedBrowserEntries(
+  dir: string,
+  planned: ReadonlySet<string>,
+  prefix = '',
+): Promise<string[]> {
+  const retained: string[] = [];
+  for (const entry of await readdir(join(dir, prefix), { withFileTypes: true })) {
+    const path = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
+    if (planned.has(path)) continue;
+    if (entry.isDirectory() && entry.name !== 'node_modules') {
+      retained.push(...await listRetainedBrowserEntries(dir, planned, path));
+    } else {
+      retained.push(path);
+    }
+  }
+  return retained;
+}
+
+/** What sits at a project-relative browser path. */
+type BrowserPathState = 'missing' | 'file' | 'directory' | 'other';
+
+/**
+ * Classify what sits at the ownership-record path.
+ *
+ * `record` is a regular file this module can parse; `other` is a link,
+ * directory or any file that is not one of our records. Only `record` may be
+ * replaced or removed.
+ */
+async function inspectOwnershipRecord(file: string): Promise<'missing' | 'record' | 'other'> {
+  let info;
+  try {
+    info = await lstat(file);
+  } catch (error) {
+    if (isErrno(error, 'ENOENT')) return 'missing';
+    throw new BuilderError(
+      'init.write',
+      `cannot inspect \`${BROWSER_OWNERSHIP_FILE}\`: ${errorMessage(error)}`,
+    );
+  }
+  if (!info.isFile()) return 'other';
+  let text: string;
+  try {
+    text = await readFile(file, 'utf8');
+  } catch (error) {
+    throw new BuilderError(
+      'init.write',
+      `cannot read \`${BROWSER_OWNERSHIP_FILE}\`: ${errorMessage(error)}`,
+    );
+  }
+  return parseBrowserOwnership(text) === undefined ? 'other' : 'record';
+}
+
+/**
+ * Refuse to write the ownership record through a link, over a directory, or
+ * over a file that is not a record this scaffold wrote.
+ *
+ * The record is metadata this module owns. A link there is either a
+ * hand-edited project or an attempt to redirect the write outside the browser
+ * package; arbitrary content at that path is a user file. Neither may be
+ * overwritten silently.
+ */
+async function assertOwnershipRecordReplaceable(file: string): Promise<void> {
+  const state = await inspectOwnershipRecord(file);
+  if (state === 'missing' || state === 'record') return;
+  throw new BuilderError(
+    'init.write',
+    `\`${BROWSER_OWNERSHIP_FILE}\` exists but is not an ownership record this scaffold ` +
+      'wrote; refusing to overwrite it',
+  );
+}
+
+/**
+ * Classify the leaf at `relative`, refusing to traverse a non-directory.
+ *
+ * A symlinked parent is `other` at that segment, never followed; a symlink at
+ * the leaf is `other` rather than a file, so a refresh neither writes through
+ * it nor deletes it as if it were generated.
+ */
+async function inspectBrowserEntry(
   target: string,
-  path: string,
-  action: 'create' | 'replace' | 'remove',
-): Promise<void> {
-  const parts = path.split('/');
+  relative: string,
+): Promise<BrowserPathState> {
+  const parts = relative.split('/');
   let current = target;
   for (const [index, part] of parts.entries()) {
     current = join(current, part);
@@ -666,15 +1009,25 @@ async function assertBrowserFile(
     try {
       info = await lstat(current);
     } catch (error) {
-      if (isErrno(error, 'ENOENT')) return;
-      throw new BuilderError('init.write', `cannot inspect \`${path}\`: ${errorMessage(error)}`);
+      if (isErrno(error, 'ENOENT')) return 'missing';
+      throw new BuilderError(
+        'init.write',
+        `cannot inspect \`${relative}\`: ${errorMessage(error)}`,
+      );
     }
     const leaf = index === parts.length - 1;
-    if (!leaf && info.isDirectory()) continue;
-    if (leaf && action !== 'create' && info.isFile()) continue;
-    if (leaf && action === 'remove' && info.isSymbolicLink()) continue;
-    throw new BuilderError('init.write', `\`${path}\` has a conflicting path at \`${current}\``);
+    if (!leaf) {
+      if (info.isDirectory()) continue;
+      throw new BuilderError(
+        'init.write',
+        `\`${relative}\` has a conflicting path at \`${current}\``,
+      );
+    }
+    if (info.isFile()) return 'file';
+    if (info.isDirectory()) return 'directory';
+    return 'other';
   }
+  return 'missing';
 }
 
 /**
