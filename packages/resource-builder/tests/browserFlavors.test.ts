@@ -74,6 +74,11 @@ describe('browser flavors', () => {
       expect(files.get('src/global.d.ts')).toContain('MpBrowser');
       expect(files.get('src/global.d.ts')).toContain("'@cybermp/browser-types'");
 
+      // The CEF page is an overlay: no color scheme may force an opaque canvas.
+      const css = files.get('src/style.css')!;
+      expect(css, `${flavor}: no color-scheme`).not.toContain('color-scheme');
+      expect(css, `${flavor}: transparent canvas`).toContain('background: transparent');
+
       for (const path of [...COMMON_FILES, MAIN_ENTRY[flavor], APP_ENTRY[flavor]]) {
         expect(files.has(path), `${flavor} renders ${path}`).toBe(true);
       }
