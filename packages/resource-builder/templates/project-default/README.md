@@ -84,7 +84,7 @@ it:
 
 ```toml
 cef_url = "./browser/index.html"
-file = ["./browser/**/*", "./assets/**/*.reds"]
+file = ["./browser/**/*", "./assets/**/*"]
 ```
 
 The example also ships a REDscript file, `assets/reds/TestReds.reds`. `cybermp

@@ -518,7 +518,7 @@ it('materializes the chosen browser flavor and CEF manifest lines', async () => 
 
   const manifest = read(dir, 'addons/gamemode/resource.toml');
   expect(manifest).toContain('cef_url = "./browser/index.html"');
-  expect(manifest).toContain('file = ["./browser/**/*", "./assets/**/*.reds"]');
+  expect(manifest).toContain('file = ["./browser/**/*", "./assets/**/*"]');
 });
 
 it('ships the REDscript example and wires it into the client', async () => {
@@ -575,7 +575,7 @@ it('omits the browser realm with --no-browser', async () => {
   expect(manifest).not.toContain('cef_url');
   expect(manifest).not.toContain('./browser/**/*');
   // The REDscript example still ships without a browser realm.
-  expect(manifest).toContain('file = ["./assets/**/*.reds"]');
+  expect(manifest).toContain('file = ["./assets/**/*"]');
   // The remaining realms still pass the layout check.
   const result = await checkProject(dir);
   expect(result.issues).toEqual([]);

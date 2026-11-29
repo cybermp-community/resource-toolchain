@@ -556,8 +556,8 @@ async function finalizeGamemodeManifest(
   });
 
   const cefLine = 'cef_url = "./browser/index.html"\n';
-  const assetsOnly = 'file = ["./assets/**/*.reds"]';
-  const withBrowser = 'file = ["./browser/**/*", "./assets/**/*.reds"]';
+  const assetsOnly = 'file = ["./assets/**/*"]';
+  const withBrowser = 'file = ["./browser/**/*", "./assets/**/*"]';
 
   let rendered = text;
   if (browser === false) {

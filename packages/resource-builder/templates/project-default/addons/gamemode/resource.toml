@@ -6,7 +6,7 @@
 client_script = ["./client.js"]
 server_script = ["./server.js"]
 cef_url = "./browser/index.html"
-file = ["./assets/**/*.reds"]
+file = ["./assets/**/*"]
 use_game_natives = true
 hotreload = true
 
