@@ -13,7 +13,9 @@
  *
  * Output contract, because CI reads it:
  *
- * - `build` prints its one-line summary on stdout, nothing else;
+ * - `build` prints its one-line summary on stdout, nothing else; progress
+ *   (`--progress`, `--quiet`) is written to stderr only, so a redirected
+ *   stdout stays exactly one line;
  * - `check` prints every issue on stderr as `<level> <code> <path>: <message>`
  *   and its one-line summary on stdout, so stderr stays pure diagnostics;
  * - exit `0` success (check: no errors), `1` validation or build failure,
@@ -43,6 +45,13 @@ import {
   resolveInitAnswers,
   type CreateAnswers,
 } from './prompts.js';
+import {
+  createProgress,
+  isProgressMode,
+  PROGRESS_MODES,
+  type ProgressMode,
+  type ProgressReporter,
+} from './progress.js';
 import { BROWSER_FLAVORS, type BrowserFlavor } from './scaffold/browser.js';
 import { TYPES_MODES, type TypesMode } from './scaffold/types.js';
 import { loadConfig } from './config.js';
@@ -142,6 +151,11 @@ Options:
   --version=<tag>      Server release tag to download (download).
   --latest             Download the latest server release (download).
   --prod               Start the server with NODE_ENV=production (run).
+  --progress=<mode>    Progress on stderr (every command): auto (a live line
+                       on a terminal, silent otherwise), plain (milestone
+                       lines) or off. Default: auto. \`check\` ignores it.
+  --quiet              Same as \`--progress=off\` (every command).
+  --verbose            Stream the package manager's output to stderr.
   -h, --help           Show this help.
 
 Exit codes:
@@ -182,10 +196,22 @@ interface Flags {
   version?: string;
   latest?: boolean;
   prod?: boolean;
+  /** Progress rendering: `auto` (default), `plain` or `off`. */
+  progress?: string;
+  /** Shorthand for `--progress=off`. */
+  quiet?: boolean;
+  /** Stream the package manager's output to stderr. */
+  verbose?: boolean;
 }
 
 /** Flags every command accepts, whatever its own option set says. */
-const GLOBAL_FLAGS: ReadonlySet<keyof Flags> = new Set(['yes', 'no-input']);
+const GLOBAL_FLAGS: ReadonlySet<keyof Flags> = new Set([
+  'yes',
+  'no-input',
+  'progress',
+  'quiet',
+  'verbose',
+]);
 
 /** Flags each command understands; anything else is a usage error. */
 const COMMAND_FLAGS: Record<string, ReadonlySet<keyof Flags>> = {
@@ -255,6 +281,11 @@ async function main(): Promise<void> {
 
   if (flags.browser !== undefined && !isBrowserFlavor(flags.browser)) {
     usageError(`\`--browser=${flags.browser}\` is not one of ${BROWSER_FLAVORS.join(', ')}`);
+    return;
+  }
+
+  if (flags.progress !== undefined && !isProgressMode(flags.progress)) {
+    usageError(`\`--progress=${flags.progress}\` is not one of ${PROGRESS_MODES.join(', ')}`);
     return;
   }
 
@@ -331,6 +362,7 @@ async function runInit(args: string[], flags: Flags): Promise<void> {
       force: flags.force === true,
       yes: flags.yes === true,
       noInput: flags['no-input'] === true,
+      verbose: flags.verbose === true,
     },
     createInquirerPrompter(),
   );
@@ -403,6 +435,7 @@ async function runCreate(args: string[], flags: Flags): Promise<void> {
         pm: packageManager(flags),
         yes: flags.yes === true,
         noInput: flags['no-input'] === true,
+        verbose: flags.verbose === true,
       },
       createInquirerPrompter(),
     );
@@ -450,6 +483,7 @@ async function runAdd(args: string[], flags: Flags): Promise<void> {
     asset: flags.asset,
     copy: flags.copy === true,
     pm: packageManager(flags),
+    verbose: flags.verbose === true,
   });
   process.stdout.write(`added ${addon.name}@${addon.version} (${addon.source})\n`);
 }
@@ -468,6 +502,7 @@ async function runRemove(args: string[], flags: Flags): Promise<void> {
 
   const removed = await removeAddon(resolve(dir ?? process.cwd()), name, {
     pm: packageManager(flags),
+    verbose: flags.verbose === true,
   });
   process.stdout.write(`removed ${removed.name} (${removed.source})\n`);
 }
@@ -501,6 +536,7 @@ async function runInstall(args: string[], flags: Flags): Promise<void> {
 
   const report = await installProject(resolve(dir ?? process.cwd()), {
     pm: packageManager(flags),
+    verbose: flags.verbose === true,
   });
   const dependencies = report.ranPackageManager
     ? `installed dependencies with ${report.packageManager}`
@@ -567,7 +603,18 @@ async function runDownload(args: string[], flags: Flags): Promise<void> {
     flags.platform !== undefined ? [flags.platform] : config.server.platforms;
   const version = flags.latest === true ? 'latest' : (flags.version ?? config.server.version);
 
-  await downloadServer({ workDir: config.workDir, version, platforms });
+  const progress = progressReporter(flags);
+  try {
+    await downloadServer({
+      workDir: config.workDir,
+      version,
+      platforms,
+      onProgress: progress,
+    });
+  } catch (error) {
+    progress.fail();
+    throw error;
+  }
 
   for (const platform of platforms) {
     const tag = (await readInstalledVersion(config.workDir, platform)) ?? 'unknown';
@@ -636,6 +683,24 @@ function packageManager(flags: Flags): PackageManager | undefined {
 }
 
 /**
+ * The progress mode the flags ask for. `--quiet` is `off` and wins over an
+ * explicit `--progress`; otherwise the default is `auto`, which stays silent on
+ * a pipe. `check` never calls this: it has no stages and must not create a
+ * reporter at all.
+ */
+function progressMode(flags: Flags): ProgressMode {
+  if (flags.quiet === true) return 'off';
+  return flags.progress !== undefined && isProgressMode(flags.progress)
+    ? flags.progress
+    : 'auto';
+}
+
+/** A reporter on stderr for the commands that describe their work. */
+function progressReporter(flags: Flags): ProgressReporter {
+  return createProgress(progressMode(flags));
+}
+
+/**
  * `--realms=a,b` as the realm list `create` scaffolds.
  *
  * The option is comma-separated and order-insensitive: an unknown or empty
@@ -673,13 +738,20 @@ async function runBuild(args: string[], flags: Flags): Promise<void> {
     return;
   }
 
-  const report = await buildProject(resolve(dir ?? process.cwd()), {
-    filter: flags.filter,
-    noBrowser: flags['no-browser'] === true,
-    noRedscripts: flags['no-redscripts'] === true,
-  });
-  const names = report.addons.map((addon) => addon.name);
-  process.stdout.write(`built ${plural(names.length, 'resource')}: ${names.join(', ')}\n`);
+  const progress = progressReporter(flags);
+  try {
+    const report = await buildProject(resolve(dir ?? process.cwd()), {
+      filter: flags.filter,
+      noBrowser: flags['no-browser'] === true,
+      noRedscripts: flags['no-redscripts'] === true,
+      progress,
+    });
+    const names = report.addons.map((addon) => addon.name);
+    process.stdout.write(`built ${plural(names.length, 'resource')}: ${names.join(', ')}\n`);
+  } catch (error) {
+    progress.fail();
+    throw error;
+  }
 }
 
 /** `check` — validate the project and report every issue. */
@@ -755,6 +827,9 @@ function readOptions(argv: string[]): { flags: Flags; positionals: string[] } | 
         version: { type: 'string' },
         latest: { type: 'boolean' },
         prod: { type: 'boolean' },
+        progress: { type: 'string' },
+        quiet: { type: 'boolean' },
+        verbose: { type: 'boolean' },
       },
     });
     return { flags: values as Flags, positionals };

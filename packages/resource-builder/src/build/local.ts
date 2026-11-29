@@ -41,6 +41,7 @@ import { MANIFEST_FILENAME } from '../addons/materialize.js';
 import type { ResolvedAddon } from '../addons/types.js';
 import type { ProjectConfig } from '../config.js';
 import { BuilderError } from '../errors.js';
+import type { ProgressReporter } from '../progress.js';
 import { runBrowserBuild } from './browser.js';
 
 type BundleFormat = 'iife' | 'cjs' | 'esm';
@@ -88,6 +89,10 @@ const BROWSER_KEYS: ReadonlySet<string> = new Set(['build', 'dev', 'dist', 'time
 export interface BuildLocalOptions {
   /** Skip only the browser (CEF) build; client and server still bundle. */
   noBrowser?: boolean;
+  /** Optional reporter for the client/server/browser stages. */
+  progress?: ProgressReporter;
+  /** Stage prefix, e.g. `[1/2] hud`; defaults to the addon's own name. */
+  label?: string;
 }
 
 /**
@@ -116,10 +121,31 @@ export async function buildLocalAddon(
 
   const define = readDefine(buildConfig['define']);
   const resourceDir = join(resolve(config.root, outDir), addon.name);
+  const label = options.label ?? addon.name;
+  const progress = options.progress;
 
-  await bundle(addon, buildConfig['client'], 'client', CLIENT_DEFAULTS, define, resourceDir);
-  await bundle(addon, buildConfig['server'], 'server', SERVER_DEFAULTS, define, resourceDir);
+  await bundle(
+    addon,
+    buildConfig['client'],
+    'client',
+    CLIENT_DEFAULTS,
+    define,
+    resourceDir,
+    progress,
+    label,
+  );
+  await bundle(
+    addon,
+    buildConfig['server'],
+    'server',
+    SERVER_DEFAULTS,
+    define,
+    resourceDir,
+    progress,
+    label,
+  );
   if (options.noBrowser !== true) {
+    progress?.stage(`${label}: browser`);
     await runBrowserBuild(addon.dir, resourceDir, readBrowser(buildConfig['browser']));
   }
 }
@@ -159,6 +185,8 @@ async function bundle(
   defaults: BundleOptions,
   define: Record<string, string>,
   resourceDir: string,
+  progress?: ProgressReporter,
+  label?: string,
 ): Promise<void> {
   const options = readBundle(value, `${BUILD_PATH}.${side}`, defaults);
   const entry = resolve(addon.dir, options.entry);
@@ -172,6 +200,7 @@ async function bundle(
   }
   if (!(await isFile(entry))) return;
 
+  progress?.stage(`${label ?? addon.name}: ${side}`);
   try {
     await build({
       absWorkingDir: addon.dir,

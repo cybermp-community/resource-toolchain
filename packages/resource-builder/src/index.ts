@@ -60,6 +60,13 @@ export { ADDON_REALMS, createAddon, realmPackageName } from './commands/create.j
 export type { AddonConfigEdit, AddonOverride, ProjectConfig } from './config.js';
 export { CONFIG_FILENAME, loadConfig, loadConfigSync, writeAddonConfig } from './config.js';
 export { BuilderError } from './errors.js';
+export type {
+  ProgressBytes,
+  ProgressMode,
+  ProgressReporter,
+  ProgressUpdate,
+} from './progress.js';
+export { createProgress, isProgressMode, PROGRESS_MODES } from './progress.js';
 export type { ResolvedProject } from './project.js';
 export { resolveProject } from './project.js';
 export type { BuildRedscriptsOptions, RedscriptSource } from './redscripts/build.js';

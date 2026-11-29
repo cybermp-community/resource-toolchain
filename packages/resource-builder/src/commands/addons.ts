@@ -65,6 +65,8 @@ export interface AddAddonOptions {
   copy?: boolean;
   /** Package manager override for npm specs. */
   pm?: PackageManager;
+  /** Stream the package manager's output to stderr. */
+  verbose?: boolean;
   /** Release API root override (a local server in tests). */
   apiBase?: string;
 }
@@ -88,6 +90,8 @@ export interface AddonListing {
 export interface InstallOptions {
   /** Package manager override. */
   pm?: PackageManager;
+  /** Stream the package manager's output to stderr. */
+  verbose?: boolean;
 }
 
 /** What {@link installProject} did. */
@@ -166,7 +170,10 @@ export async function addAddon(
       break;
     }
     case 'npm': {
-      addon = await addNpmAddon(config.root, parsed, { pm: options.pm });
+      addon = await addNpmAddon(config.root, parsed, {
+        pm: options.pm,
+        verbose: options.verbose,
+      });
       break;
     }
     case 'release':
@@ -234,7 +241,7 @@ export async function addAddon(
 export async function removeAddon(
   root: string,
   nameOrPackage: string,
-  options: { pm?: PackageManager } = {},
+  options: { pm?: PackageManager; verbose?: boolean } = {},
 ): Promise<RemovedAddon> {
   const config = await loadConfig(root);
   const lock = readLock(config.root);
@@ -255,7 +262,9 @@ export async function removeAddon(
     if (packageName !== undefined) {
       const pm = detectPackageManager(config.root, options.pm);
       const resourceName = installedResourceName(config.root, packageName);
-      await runPackageManager(config.root, pm, ['remove', packageName]);
+      await runPackageManager(config.root, pm, ['remove', packageName], {
+        verbose: options.verbose,
+      });
       dependencyName = packageName;
       removed = { name: resourceName ?? nameOrPackage, source: 'npm' };
     } else {
@@ -371,7 +380,7 @@ export async function installProject(
   // manager there would fail on the missing manifest for nothing to install.
   const ranPackageManager = existsSync(join(config.root, 'package.json'));
   if (ranPackageManager) {
-    await runPackageManager(config.root, pm, ['install']);
+    await runPackageManager(config.root, pm, ['install'], { verbose: options.verbose });
   }
 
   const lock = readLock(config.root);

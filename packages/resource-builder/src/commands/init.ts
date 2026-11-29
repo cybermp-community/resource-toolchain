@@ -130,6 +130,8 @@ export interface InitOptions {
   pm?: string;
   /** Run `<pm> install` after rendering. Defaults to `true`. */
   install?: boolean;
+  /** Stream the package manager's output to stderr. */
+  verbose?: boolean;
   /** Include the biome config and its dev dependency. Defaults to `true`. */
   lint?: boolean;
   /**
@@ -193,7 +195,11 @@ export async function initProject(options: InitOptions): Promise<InitReport> {
   await materializeBrowser(target, name, pins, browser);
   await finalizeProject(target, { packageManager, lint });
 
-  if (installed) await runPackageManager(target, packageManager, ['install']);
+  if (installed) {
+    await runPackageManager(target, packageManager, ['install'], {
+      verbose: options.verbose,
+    });
+  }
 
   return { dir: target, name, packageManager, installed };
 }

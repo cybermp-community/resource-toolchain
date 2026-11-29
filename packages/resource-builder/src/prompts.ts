@@ -169,6 +169,8 @@ export interface InitAnswers {
   install: boolean;
   /** Render into a non-empty directory. */
   force: boolean;
+  /** Stream the package manager's output to stderr. */
+  verbose?: boolean;
 }
 
 /**
@@ -189,6 +191,8 @@ export interface InitAnswerInput {
   yes?: boolean;
   /** Never prompt; missing values fall back to their defaults. */
   noInput?: boolean;
+  /** Stream the package manager's output to stderr. */
+  verbose?: boolean;
   /** Override the TTY check (tests and embedders). */
   interactive?: boolean;
 }
@@ -211,6 +215,8 @@ export interface CreateAnswers {
   install: boolean;
   /** Package manager override. */
   pm?: PackageManager;
+  /** Stream the package manager's output to stderr. */
+  verbose?: boolean;
 }
 
 /** What the CLI already knows about `create addon`. */
@@ -223,6 +229,8 @@ export interface CreateAnswerInput {
   types?: TypesMode;
   install?: boolean;
   pm?: PackageManager;
+  /** Stream the package manager's output to stderr. */
+  verbose?: boolean;
   yes?: boolean;
   noInput?: boolean;
   interactive?: boolean;
@@ -347,7 +355,18 @@ export async function resolveInitAnswers(
     });
   }
 
-  return { dir, name: projectName, template: partial.template, pm, types, lint, browser, install, force };
+  return {
+    dir,
+    name: projectName,
+    template: partial.template,
+    pm,
+    types,
+    lint,
+    browser,
+    install,
+    force,
+    verbose: partial.verbose,
+  };
 }
 
 /**
@@ -430,6 +449,7 @@ export async function resolveCreateAnswers(
     types,
     install,
     pm: partial.pm,
+    verbose: partial.verbose,
   };
 }
 

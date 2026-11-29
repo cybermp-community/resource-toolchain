@@ -43,6 +43,14 @@ export type PackageManager = 'pnpm' | 'npm' | 'yarn' | 'bun';
 export interface NpmAddonOptions {
   /** Package manager override, as passed to `--pm`. */
   pm?: PackageManager;
+  /** Stream the package manager's captured output to stderr. */
+  verbose?: boolean;
+}
+
+/** Options for {@link runPackageManager}. */
+export interface RunPackageManagerOptions {
+  /** Stream the child's stdout and stderr to stderr as it arrives. */
+  verbose?: boolean;
 }
 
 /** Where a dependency the add replaced was declared. */
@@ -182,7 +190,7 @@ export async function addNpmAddon(
   // already depends on `name@1` overwrites the entry, and a failed validation
   // must put `name@1` back rather than delete the dependency.
   const previous = previousDependency(root, spec.name);
-  await runPackageManager(root, pm, ['add', argument]);
+  await runPackageManager(root, pm, ['add', argument], { verbose: options.verbose });
 
   const dir = installedDirectory(root, spec.name);
   if (dir === undefined) {
@@ -195,7 +203,7 @@ export async function addNpmAddon(
   const validation = await validateAddon(dir, { kind: 'prebuilt' });
   const addonPackage = validation.ok ? tryReadPackage(dir) : undefined;
   if (!validation.ok || addonPackage === undefined) {
-    const rollbackError = await rollback(root, pm, spec.name, previous);
+    const rollbackError = await rollback(root, pm, spec.name, previous, options.verbose);
     const failure = validation.ok
       ? new BuilderError(
           'npm.bad-package',
@@ -236,7 +244,9 @@ export async function runPackageManager(
   root: string,
   pm: PackageManager,
   args: readonly string[],
+  options: RunPackageManagerOptions = {},
 ): Promise<void> {
+  const verbose = options.verbose === true;
   const windows = process.platform === 'win32';
   const command = [pm, ...args].join(' ');
   const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
@@ -253,9 +263,11 @@ export async function runPackageManager(
 
       child.stdout?.on('data', (chunk: Buffer) => {
         stdout += chunk.toString();
+        if (verbose) process.stderr.write(chunk);
       });
       child.stderr?.on('data', (chunk: Buffer) => {
         stderr += chunk.toString();
+        if (verbose) process.stderr.write(chunk);
       });
       child.once('error', rejectRun);
       child.once('close', (code) => resolveRun({ code, stdout, stderr }));
@@ -294,17 +306,18 @@ async function rollback(
   pm: PackageManager,
   name: string,
   previous: PreviousDependency | undefined,
+  verbose?: boolean,
 ): Promise<string | undefined> {
   try {
     if (previous === undefined) {
-      await runPackageManager(root, pm, ['remove', name]);
+      await runPackageManager(root, pm, ['remove', name], { verbose });
       return undefined;
     }
 
     const args = ['add'];
     if (previous.section === 'devDependencies') args.push(devFlag(pm));
     args.push(`${name}@${previous.range}`);
-    await runPackageManager(root, pm, args);
+    await runPackageManager(root, pm, args, { verbose });
     return undefined;
   } catch (error) {
     return errorMessage(error);

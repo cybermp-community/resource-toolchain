@@ -40,6 +40,7 @@ import { join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { BuilderError } from '../errors.js';
+import type { ProgressReporter } from '../progress.js';
 import {
   type CompilerArtifact,
   type CompilerPlatform,
@@ -67,6 +68,8 @@ export interface CompilerOptions {
   platform: CompilerPlatform;
   /** Release base URL override, e.g. a local HTTP server in tests. */
   downloadBase?: string;
+  /** Optional reporter for the compiler download. */
+  progress?: ProgressReporter;
 }
 
 /**
@@ -96,7 +99,13 @@ export async function resolveCompiler(opts: CompilerOptions): Promise<string> {
 
   const temporary = join(dir, `.${file}.${randomBytes(6).toString('hex')}.tmp`);
   try {
-    const digest = await download(assetUrl(opts, platform, artifact), temporary, platform);
+    opts.progress?.stage(`downloading redscript compiler ${opts.version} for ${platform}`);
+    const digest = await download(
+      assetUrl(opts, platform, artifact),
+      temporary,
+      platform,
+      opts.progress,
+    );
     if (digest !== artifact.sha256.toLowerCase()) {
       throw new BuilderError(
         'compiler.integrity',
@@ -107,7 +116,9 @@ export async function resolveCompiler(opts: CompilerOptions): Promise<string> {
     }
     if (process.platform !== 'win32') await chmod(temporary, 0o755);
     await install(temporary, cached);
+    opts.progress?.done(`cached redscript compiler ${opts.version} for ${platform}`);
   } catch (error) {
+    opts.progress?.fail();
     await rm(temporary, { force: true }).catch(() => undefined);
     throw error;
   }
@@ -209,6 +220,7 @@ async function download(
   url: string,
   file: string,
   platform: CompilerPlatform,
+  progress?: ProgressReporter,
 ): Promise<string> {
   let response: Response;
   try {
@@ -249,12 +261,19 @@ async function download(
   }
 
   const hash = createHash('sha256');
+  const declared = declaredLength(response);
+  if (declared !== undefined) progress?.update({ received: 0, total: declared });
+
+  let received = 0;
   try {
     await pipeline(
       Readable.fromWeb(body as unknown as Parameters<typeof Readable.fromWeb>[0]),
       new Transform({
         transform(chunk, _encoding, callback) {
-          hash.update(chunk as Buffer);
+          const buffer = chunk as Buffer;
+          hash.update(buffer);
+          received += buffer.length;
+          progress?.update({ received, total: declared });
           callback(null, chunk);
         },
       }),
@@ -267,6 +286,20 @@ async function download(
     );
   }
   return hash.digest('hex');
+}
+
+/**
+ * The `content-length` a response declares, or `undefined` when the host does
+ * not say (or says it for an encoded body, where the two lengths differ).
+ */
+function declaredLength(response: Response): number | undefined {
+  const encoding = response.headers.get('content-encoding');
+  if (encoding !== null && encoding.toLowerCase() !== 'identity') return undefined;
+
+  const header = response.headers.get('content-length');
+  if (header === null) return undefined;
+  const value = Number(header);
+  return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
 /** True when `fetch` was aborted by its timeout rather than failing to connect. */

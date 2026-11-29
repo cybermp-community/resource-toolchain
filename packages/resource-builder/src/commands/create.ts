@@ -142,6 +142,8 @@ export interface CreateAddonOptions {
   install?: boolean;
   /** Package manager override, as passed to `--pm`. */
   pm?: PackageManager;
+  /** Stream the package manager's output to stderr. */
+  verbose?: boolean;
   /**
    * Which type-package set to pin (`--types`). Absent pins the official set;
    * `community` opts into the community packages, `none` installs no type
@@ -208,7 +210,9 @@ export async function createAddon(options: CreateAddonOptions): Promise<string> 
   addLocalEntry(root, config.addons.local, addonDir, options.name);
 
   if (options.install !== false) {
-    await runPackageManager(root, packageManager, ['install']);
+    await runPackageManager(root, packageManager, ['install'], {
+      verbose: options.verbose,
+    });
   }
 
   return addonDir;

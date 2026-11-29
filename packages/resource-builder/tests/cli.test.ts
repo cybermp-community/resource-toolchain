@@ -330,6 +330,56 @@ describe('cybermp prompts', () => {
   });
 });
 
+describe('cybermp progress flags', () => {
+  it('writes plain milestones to stderr and keeps the stdout summary', () => {
+    const dir = copyProject('progress-plain');
+    const r = run(['build', '--progress=plain'], dir);
+
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe('built 2 resources: gamemode, hud\n');
+    expect(r.stderr).toContain('resolved 2 addons');
+    expect(r.stderr).toMatch(/\[1\/2\] gamemode: materialize/);
+    expect(r.stderr).toMatch(/\[1\/2\] gamemode: client/);
+    expect(r.stderr).toMatch(/\[1\/2\] gamemode: server/);
+    expect(r.stderr).toContain('redscripts');
+    expect(r.stderr).toContain('server.toml');
+  });
+
+  it('keeps auto mode silent when stderr is not a terminal', () => {
+    const dir = copyProject('progress-auto');
+    const r = run(['build', '--progress=auto'], dir);
+
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe('built 2 resources: gamemode, hud\n');
+    expect(r.stderr).toBe('');
+  });
+
+  it('treats --quiet as --progress=off and lets it win', () => {
+    const dir = copyProject('progress-quiet');
+    const r = run(['build', '--progress=plain', '--quiet'], dir);
+
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe('built 2 resources: gamemode, hud\n');
+    expect(r.stderr).toBe('');
+  });
+
+  it('check accepts the flags but never creates a reporter', () => {
+    const dir = copyProject('progress-check');
+    const r = run(['check', '--progress=plain', '--verbose'], dir);
+
+    expect(r.stderr).not.toMatch(/\[1\/2\]|resolving|resolved \d+ addons/);
+    expect(r.stderr).toContain('serverToml.stale');
+  });
+
+  it('exits 2 for an unknown --progress mode', () => {
+    const r = run(['build', '--progress=noisy']);
+
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('--progress=noisy');
+    expect(r.stderr).toContain('auto, plain, off');
+  });
+});
+
 describe('cybermp usage errors', () => {
   it('exits 2 and prints usage when no command is given', () => {
     const r = run([]);
