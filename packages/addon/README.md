@@ -6,15 +6,22 @@
 
 ## Quick start
 
-The package requires Node.js `>=22.0.0`. To try the CLI from a checkout, run these commands from the repository root:
+The package requires Node.js `>=22.0.0`. Run the published validator against a built addon:
 
 ```bash
-pnpm install --frozen-lockfile
-pnpm --dir packages/addon build
-node packages/addon/dist/cli.js check packages/addon/tests/fixtures/addon-ok
+npx @cybermp-community/addon check . --pack
+# with pnpm
+pnpm dlx @cybermp-community/addon check . --pack
 ```
 
-The example reports `0 errors, 0 warnings`. Once the package is available in your project, run `cybermp-addon check . --pack` against your built addon to check what would ship.
+In a project that already depends on it, use the local binary:
+
+```bash
+pnpm add -D @cybermp-community/addon
+pnpm exec cybermp-addon check . --pack
+```
+
+`check` validates the addon against the contract; `--pack` also checks the files the package manager would include. The same exit codes and issue codes are described below.
 
 ## The contract
 
@@ -155,6 +162,14 @@ The package also exports the pieces it is built from: `readAddonPackage`,
 constants, and the related types.
 
 ## Development
+
+To run the validator from this checkout instead of the published package:
+
+```bash
+pnpm install --frozen-lockfile
+pnpm --dir packages/addon build
+node packages/addon/dist/cli.js check path/to/addon --pack
+```
 
 ```bash
 pnpm --dir packages/addon build

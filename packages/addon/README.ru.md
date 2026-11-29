@@ -6,15 +6,22 @@
 
 ## Быстрый старт
 
-Пакету нужен Node.js `>=22.0.0`. Чтобы попробовать CLI на готовом примере, выполните в корне репозитория:
+Пакету нужен Node.js `>=22.0.0`. Опубликованный валидатор запускается без установки:
 
 ```bash
-pnpm install --frozen-lockfile
-pnpm --dir packages/addon build
-node packages/addon/dist/cli.js check packages/addon/tests/fixtures/addon-ok
+npx @cybermp-community/addon check . --pack
+# через pnpm
+pnpm dlx @cybermp-community/addon check . --pack
 ```
 
-Проверка выведет `0 errors, 0 warnings`. Когда пакет доступен в вашем проекте, выполните `cybermp-addon check . --pack` в каталоге собранного аддона, чтобы проверить, какие файлы попадут в архив.
+В проекте, где пакет уже подключён, используют локальный бинарник:
+
+```bash
+pnpm add -D @cybermp-community/addon
+pnpm exec cybermp-addon check . --pack
+```
+
+`check` проверяет аддон по контракту; `--pack` дополнительно сверяет файлы, которые менеджер пакетов включит в архив. Коды выхода и коды проблем описаны ниже.
 
 ## Формат аддона
 
@@ -127,6 +134,14 @@ for (const issue of issues) console.log(issue.level, issue.code, issue.path, iss
 Пакет также экспортирует `readAddonPackage`, `parseManifest`, `checkManifestPaths`, `listPackedFiles`, константы с кодами диагностики и связанные типы.
 
 ## Разработка
+
+Чтобы запускать валидатор из этой копии, а не из опубликованного пакета:
+
+```bash
+pnpm install --frozen-lockfile
+pnpm --dir packages/addon build
+node packages/addon/dist/cli.js check path/to/addon --pack
+```
 
 ```bash
 pnpm --dir packages/addon build

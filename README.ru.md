@@ -21,26 +21,39 @@
 
 Сборщик собирает локальные аддоны из исходников, копирует готовые аддоны и собирает файлы `.reds` для этапа компиляции redscript. Затем он обновляет массив `resources` в `server.toml` в нужном порядке загрузки. Подробнее — в [описании архитектуры](./docs/design.md).
 
-## Быстрая установка
+## Быстрый старт
 
-В корне локальной копии репозитория используйте `pnpm@12.15.0` и Node.js, соответствующий `>=22.13.0 <23 || >=23.5.0` (требование workspace и сборщика). Отдельный пакет аддонов объявляет требование `>=22.0.0`.
+Опубликованную CLI можно запустить без глобальной установки (нужен Node.js `>=22.13.0 <23 || >=23.5.0`):
+
+```bash
+npx @cybermp-community/resource-builder@latest init night-city
+cd night-city
+```
+
+В pnpm то же самое делает `pnpm dlx @cybermp-community/resource-builder@latest init night-city`. По умолчанию `init` сразу ставит зависимости проекта; если установку пропустили, выполните `pnpm install` (или команду своего менеджера — npm/yarn/bun). Сборщик уже добавлен в проект как dev-зависимость, поэтому его скрипты работают из каталога проекта:
+
+```bash
+pnpm run download   # скачать серверные бинарники CyberMP
+pnpm run build      # собрать аддоны и обновить server.toml
+pnpm run dev        # запустить сервер
+```
+
+Ещё один аддон внутри проекта создаётся так:
+
+```bash
+pnpm exec cybermp create addon hud --shared
+```
+
+### Работа из исходников
+
+Чтобы разрабатывать сам инструментарий, установите и соберите workspace:
 
 ```bash
 pnpm install --frozen-lockfile
 pnpm run build
 ```
 
-## Быстрый старт
-
-Из того же каталога запустите собранную CLI, чтобы создать проект и локальный аддон без установки зависимостей нового проекта:
-
-```bash
-project_dir=$(mktemp -d)/night-city
-node packages/resource-builder/dist/cli.js init "$project_dir" --pm=pnpm --no-install --yes
-node packages/resource-builder/dist/cli.js create addon hud "$project_dir" --shared --no-install --yes
-```
-
-В проекте появятся `server.toml`, `cybermp.config.json` и пример `addons/gamemode`. В новом `addons/hud` будут `resource.toml` и workspace-пакеты `client`, `server` и `shared`. На этом шаге проект не собирается, а сервер не скачивается и не запускается.
+Собранные CLI лежат в `node packages/resource-builder/dist/cli.js` и `node packages/addon/dist/cli.js`; команды выше работают без изменений.
 
 ## Команды
 

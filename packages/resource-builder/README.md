@@ -6,16 +6,22 @@
 
 ## Quick start
 
-The package requires Node.js `>=22.13.0 <23 || >=23.5.0`. From the repository root, use the pnpm workspace to build the CLI and scaffold a project without installing its dependencies:
+The package requires Node.js `>=22.13.0 <23 || >=23.5.0`. Run the published CLI without installing it globally:
 
 ```bash
-pnpm install --frozen-lockfile
-pnpm run build
-node packages/resource-builder/dist/cli.js init my-project --yes --no-install
-node packages/resource-builder/dist/cli.js check my-project
+npx @cybermp-community/resource-builder@latest init my-project
+# with pnpm
+pnpm dlx @cybermp-community/resource-builder@latest init my-project
 ```
 
-`check` validates the generated project and reports `0 errors, 0 warnings`. Follow the README in `my-project` to install its dependencies, download the server, build resources, and run it.
+To use it inside an existing project, add it as a dev dependency and run it through your package manager:
+
+```bash
+pnpm add -D @cybermp-community/resource-builder
+pnpm exec cybermp check .
+```
+
+`init` installs the generated project's dependencies by default; pass `--no-install` to skip that step. `check` validates the project and reports `0 errors, 0 warnings` on a fresh scaffold. The README in `my-project` covers installing dependencies, downloading the server, building resources and running it.
 
 The builder resolves addons from npm, GitHub, GitLab, archive URLs and local paths. It bundles scripts with esbuild, compiles REDscript, and keeps `server.toml` in sync. The addon contract and standalone validator live in [`@cybermp-community/addon`](../addon/README.md).
 
@@ -514,6 +520,14 @@ if (!result.ok) for (const issue of result.issues) console.error(issue.code, iss
 materialization, the lock file and the redscripts helpers are exported too.
 
 ## Development
+
+To run this checkout's CLI instead of the published package:
+
+```bash
+pnpm install --frozen-lockfile
+pnpm run build
+node packages/resource-builder/dist/cli.js init my-project
+```
 
 ```bash
 pnpm --dir packages/resource-builder build

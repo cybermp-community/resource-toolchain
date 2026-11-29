@@ -6,16 +6,22 @@
 
 ## Быстрый старт
 
-Пакету нужен Node.js `>=22.13.0 <23 || >=23.5.0`. Чтобы собрать CLI из исходников и создать проект без установки его зависимостей, выполните в корне репозитория:
+Пакету нужен Node.js `>=22.13.0 <23 || >=23.5.0`. Опубликованную CLI можно запустить без глобальной установки:
 
 ```bash
-pnpm install --frozen-lockfile
-pnpm run build
-node packages/resource-builder/dist/cli.js init my-project --yes --no-install
-node packages/resource-builder/dist/cli.js check my-project
+npx @cybermp-community/resource-builder@latest init my-project
+# через pnpm
+pnpm dlx @cybermp-community/resource-builder@latest init my-project
 ```
 
-Для только что созданного проекта `check` выведет `0 errors, 0 warnings`. В README внутри `my-project` указано, как установить зависимости, скачать сервер, собрать ресурсы и запустить проект.
+В существующем проекте пакет добавляют как dev-зависимость и запускают через свой менеджер:
+
+```bash
+pnpm add -D @cybermp-community/resource-builder
+pnpm exec cybermp check .
+```
+
+По умолчанию `init` сразу устанавливает зависимости созданного проекта; `--no-install` пропускает этот шаг. `check` проверяет проект и на свежем каркасе выводит `0 errors, 0 warnings`. В README внутри `my-project` описано, как установить зависимости, скачать сервер, собрать ресурсы и запустить проект.
 
 Сборщик подключает аддоны из npm, GitHub, GitLab, архивов по URL и локальных каталогов. Он собирает скрипты через esbuild, компилирует REDscript и обновляет `server.toml`. Формат аддонов и отдельный валидатор описаны в [`@cybermp-community/addon`](../addon/README.ru.md).
 
@@ -302,6 +308,14 @@ if (!result.ok) for (const issue of result.issues) console.error(issue.code, iss
 `BuilderError` содержит тот же `code`, который печатает CLI. Также доступны функции поиска аддонов, подготовки файлов ресурсов, работы с lock-файлом и REDscript.
 
 ## Разработка
+
+Чтобы запускать CLI из этой копии, а не из опубликованного пакета:
+
+```bash
+pnpm install --frozen-lockfile
+pnpm run build
+node packages/resource-builder/dist/cli.js init my-project
+```
 
 ```bash
 pnpm --dir packages/resource-builder build

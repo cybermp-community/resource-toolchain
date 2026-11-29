@@ -21,26 +21,44 @@
 
 The builder bundles local source addons, copies prebuilt addons, and collects `.reds` sources for the redscript stage. It updates the `resources` array in `server.toml` with the resulting load order. See [design notes](./docs/design.md).
 
-## Quick Install
+## Quick start
 
-From the root of this checkout, use `pnpm@12.15.0` and Node.js matching `>=22.13.0 <23 || >=23.5.0` (the workspace and builder requirement). The standalone addon package declares `>=22.0.0`.
+Use the published CLI without a global install (Node.js `>=22.13.0 <23 || >=23.5.0`):
+
+```bash
+npx @cybermp-community/resource-builder@latest init night-city
+cd night-city
+```
+
+`pnpm dlx @cybermp-community/resource-builder@latest init night-city` does the same
+under pnpm. `init` installs the generated project's dependencies by default; if
+you skipped that step, run `pnpm install` (or the matching npm/yarn/bun command).
+The generated project includes the builder as a dev dependency, so its scripts
+work from the project:
+
+```bash
+pnpm run download   # fetch the CyberMP server binaries
+pnpm run build      # build addons and update server.toml
+pnpm run dev        # start the server
+```
+
+To create another addon inside the project:
+
+```bash
+pnpm exec cybermp create addon hud --shared
+```
+
+### Working from source
+
+To develop the toolchain itself, install and build the workspace:
 
 ```bash
 pnpm install --frozen-lockfile
 pnpm run build
 ```
 
-## Quick Start
-
-From the same checkout, use the built CLI to scaffold a project and a local addon without installing generated-project dependencies:
-
-```bash
-project_dir=$(mktemp -d)/night-city
-node packages/resource-builder/dist/cli.js init "$project_dir" --pm=pnpm --no-install --yes
-node packages/resource-builder/dist/cli.js create addon hud "$project_dir" --shared --no-install --yes
-```
-
-The project contains `server.toml`, `cybermp.config.json`, and the `addons/gamemode` example. The new `addons/hud` contains `resource.toml` and `client`, `server`, and `shared` workspace packages. This walkthrough stops at scaffolding; it does not build the project or download or start a server.
+The built CLIs are available as `node packages/resource-builder/dist/cli.js` and
+`node packages/addon/dist/cli.js`; the commands above apply unchanged.
 
 ## Commands
 
