@@ -128,8 +128,9 @@ describe('browser flavors', () => {
     const pkg = JSON.parse(files.get('package.json')!);
     const tsconfig = JSON.parse(files.get('tsconfig.json')!);
 
-    expect(pkg.dependencies.svelte).toBeDefined();
-    expect(pkg.devDependencies['@sveltejs/vite-plugin-svelte']).toBeDefined();
+    expect(pkg.dependencies.svelte).toBe('^5.46.4');
+    expect(pkg.devDependencies['@sveltejs/vite-plugin-svelte']).toBe('^7.3.2');
+    expect(pkg.devDependencies.typescript).toBe('^6.0.3');
     expect(pkg.devDependencies['svelte-check']).toBeDefined();
     expect(pkg.devDependencies['@tsconfig/svelte']).toBeDefined();
     expect(tsconfig.include).toContain('src/**/*.svelte');
