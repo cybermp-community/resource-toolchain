@@ -94,9 +94,13 @@ as a whole. The summary is printed on stdout, so stderr stays pure diagnostics.
 
 What is checked: the `cybermp` marker and its resource name, `resource.toml`
 (parse, known keys, field types), every script path and `file` glob, empty
-resources (a warning), and compiled redscript caches. With `--pack` it also
-compares the manifest against the file list `npm pack` reports — the check that
-catches a file the manifest references but `files` forgets to ship.
+resources (a warning), and compiled redscript caches. A `file` glob that sweeps
+up directories alongside files is fine — directories are containers, not
+shipped files. A glob that matches only directories, or nothing at all,
+produces one warning (never one per directory), and `node_modules` matches are
+ignored as installation state. With `--pack` it also compares the manifest
+against the file list `npm pack` reports — the check that catches a file the
+manifest references but `files` forgets to ship.
 
 | Exit code | Meaning |
 |---|---|

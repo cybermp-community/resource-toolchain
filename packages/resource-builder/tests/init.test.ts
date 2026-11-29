@@ -183,11 +183,10 @@ it('scaffolds a project that passes cybermp check', async () => {
   expect(result.issues.filter((issue) => issue.level === 'error')).toEqual([]);
   // No layout finding comes back from the template's real addon tree.
   expect(result.issues.filter((issue) => issue.code === 'layout.legacy')).toEqual([]);
-  // The addon validator also walks `file = ["./browser/**/*"]`; `**/*` matches
-  // the `browser/src` directory, which it notes as a warning. The glob is the
-  // one the spec requires for the shipped CEF assets, so that note is expected
-  // and never fails the check.
-  expect(result.issues.map((issue) => issue.code)).toEqual(['file.pattern-not-file']);
+  // The addon validator walks `file = ["./browser/**/*"]`; directories matched
+  // by a broad glob are containers, not shipped files, so the check is silent
+  // when the same glob also matches real files.
+  expect(result.issues).toEqual([]);
 });
 
 it('treats `.` as the current directory', async () => {

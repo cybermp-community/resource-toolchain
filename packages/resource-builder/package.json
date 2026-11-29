@@ -1,6 +1,6 @@
 {
   "name": "@cybermp-community/resource-builder",
-  "version": "0.2.0",
+  "version": "0.1.1",
   "description": "Build tool for CyberMP projects: project config, addon resolution, server.toml, redscripts and the `cybermp` CLI.",
   "keywords": [
     "cybermp",
