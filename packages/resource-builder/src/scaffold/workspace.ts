@@ -1,0 +1,300 @@
+/**
+ * Workspace globs for realm packages.
+ *
+ * A realm package (`addons/<name>/client`, `/server`, `/browser`, `/shared`) is
+ * a workspace member, so a realm's `workspace:*` dependency only resolves when
+ * the project's workspace file names it. `init` and `create addon` call
+ * {@link ensureWorkspacePatterns} to add the globs a hand-edited project may
+ * lack, without touching the rest of the file:
+ *
+ * - pnpm reads `pnpm-workspace.yaml`, a hand-written YAML file with comments
+ *   and build settings, so the editor works on the text — it appends missing
+ *   entries at the end of the `packages:` sequence and preserves the file's
+ *   line endings and indentation rather than re-serializing it;
+ * - npm, yarn and bun read `package.json#workspaces`, so only that key is
+ *   merged and the rest of the manifest (including `private: true`) is
+ *   preserved as parsed JSON.
+ *
+ * Errors, all `BuilderError` with a stable code: `workspace.read` when a file
+ * exists but cannot be read, `workspace.parse` for malformed `package.json`,
+ * `workspace.bad-type` when `workspaces` is neither a string array nor an
+ * object with one, and `workspace.write` when the atomic replace fails.
+ */
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { PackageManager } from '../addons/sources/npm.js';
+import { BuilderError } from '../errors.js';
+
+/** The workspace globs every realm-package project needs. */
+export const WORKSPACE_PATTERNS: readonly string[] = [
+  'addons/*',
+  'addons/*/browser',
+  'addons/*/client',
+  'addons/*/server',
+  'addons/*/shared',
+];
+
+/** The pnpm workspace file, relative to the project root. */
+const PNPM_WORKSPACE_FILENAME = 'pnpm-workspace.yaml';
+
+/** Indentation used for a new `packages:` sequence with no entries to copy. */
+const DEFAULT_INDENT = '  ';
+
+/**
+ * Append the patterns `text` lacks to the `packages:` sequence of a
+ * `pnpm-workspace.yaml`.
+ *
+ * The sequence ends at the next top-level key or EOF, and the new entries are
+ * inserted right after its last entry, keeping any comments and blank lines
+ * that follow. When the file has no `packages:` key the sequence is created at
+ * the top, because pnpm ignores globs written after another top-level key.
+ * The text is returned unchanged when every pattern is already listed, and an
+ * input pattern that already appears is not duplicated.
+ */
+export function addPatternsToPnpmWorkspace(
+  text: string,
+  patterns: readonly string[],
+): string {
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const lines = text.split(eol);
+
+  const header = lines.findIndex((line) => /^packages\s*:/.test(line));
+  if (header === -1) {
+    const block = manifestBlock(patterns, DEFAULT_INDENT);
+    if (text === '') return `${block.join(eol)}${eol}`;
+    return [...block, '', ...lines].join(eol);
+  }
+
+  const { entries, last: lastEntry, indent } = scanPackages(lines, header);
+
+  // An inline value (`packages: []`) has no sequence to append to; rewriting
+  // the header is the only way to add entries without a duplicate key.
+  const inline = (lines[header] ?? '').slice('packages:'.length).trim();
+  const missing = unique(patterns).filter((pattern) => !entries.includes(pattern));
+  if (missing.length === 0) return text;
+  if (inline !== '' && !inline.startsWith('#') && entries.length === 0) {
+    lines[header] = 'packages:';
+  }
+
+  const entryIndent = indent ?? DEFAULT_INDENT;
+  const added = missing.map((pattern) => `${entryIndent}- "${pattern}"`);
+  lines.splice(lastEntry + 1, 0, ...added);
+  return lines.join(eol);
+}
+
+/** The globs already listed under a `packages:` header, in file order. */
+function pnpmPackageEntries(text: string): string[] {
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const lines = text.split(eol);
+  const header = lines.findIndex((line) => /^packages\s*:/.test(line));
+  if (header === -1) return [];
+  return scanPackages(lines, header).entries;
+}
+
+/** Walk the indented sequence after `packages:`, stopping at the next key. */
+function scanPackages(
+  lines: readonly string[],
+  header: number,
+): { entries: string[]; last: number; indent: string | undefined } {
+  const entries: string[] = [];
+  let last = header;
+  let indent: string | undefined;
+  let index = header + 1;
+
+  while (index < lines.length) {
+    const line = lines[index] ?? '';
+    const trimmed = line.trim();
+    if (trimmed === '') {
+      index += 1;
+      continue;
+    }
+    if (!/^\s/.test(line)) break;
+    if (trimmed.startsWith('-')) {
+      indent ??= line.slice(0, line.length - line.trimStart().length);
+      last = index;
+      entries.push(unquote(trimmed.slice(1).trim()));
+    }
+    index += 1;
+  }
+
+  return { entries, last, indent };
+}
+
+/**
+ * Add every {@link WORKSPACE_PATTERNS} glob `root` lacks to the workspace file
+ * `pm` uses, and return the patterns that were added (empty when the project
+ * already lists them all).
+ *
+ * A pnpm project without `pnpm-workspace.yaml` gets one; npm, yarn and bun
+ * merge into `package.json#workspaces`, creating the array when absent and
+ * preserving the object form (`{ "packages": [...] }`) yarn accepts. Files are
+ * written atomically, and only when something changed.
+ */
+export async function ensureWorkspacePatterns(
+  root: string,
+  pm: PackageManager,
+): Promise<string[]> {
+  if (pm === 'pnpm') return ensurePnpmWorkspace(root);
+  return ensureManifestWorkspaces(root);
+}
+
+function ensurePnpmWorkspace(root: string): string[] {
+  const file = join(root, PNPM_WORKSPACE_FILENAME);
+  const text = readFileOrUndefined(file);
+  const existing = text === undefined ? [] : pnpmPackageEntries(text);
+  const missing = WORKSPACE_PATTERNS.filter((pattern) => !existing.includes(pattern));
+  if (missing.length === 0) return [];
+
+  const updated =
+    text === undefined
+      ? `${manifestBlock(WORKSPACE_PATTERNS, DEFAULT_INDENT).join('\n')}\n`
+      : addPatternsToPnpmWorkspace(text, WORKSPACE_PATTERNS);
+  writeAtomically(file, updated);
+  return [...missing];
+}
+
+function ensureManifestWorkspaces(root: string): string[] {
+  const file = join(root, 'package.json');
+  const text = readFileOrUndefined(file);
+  if (text === undefined) {
+    throw new BuilderError(
+      'workspace.read',
+      `cannot read \`${file}\`: the project has no package.json to add workspaces to`,
+    );
+  }
+
+  const manifest = parseManifest(text, file);
+  const workspaces = workspacesOf(manifest, file);
+  const missing = WORKSPACE_PATTERNS.filter((pattern) => !workspaces.entries.includes(pattern));
+  if (missing.length === 0) return [];
+
+  workspaces.assign([...workspaces.entries, ...missing]);
+
+  writeAtomically(file, `${JSON.stringify(manifest, null, 2)}\n`);
+  return [...missing];
+}
+
+/** Where a manifest's workspace globs live, plus how to write them back. */
+interface WorkspaceList {
+  entries: string[];
+  assign: (entries: string[]) => void;
+}
+
+/**
+ * The `workspaces` field: a string array for npm and bun, or — for yarn — an
+ * object whose `packages` array is the same list. A field of any other shape
+ * is refused instead of replaced, because it may be hand-edited state this
+ * version does not understand.
+ */
+function workspacesOf(manifest: Record<string, unknown>, file: string): WorkspaceList {
+  const value = manifest.workspaces;
+
+  if (value === undefined) {
+    return {
+      entries: [],
+      assign: (entries) => {
+        manifest.workspaces = entries;
+      },
+    };
+  }
+  if (Array.isArray(value)) {
+    const entries = stringList(value, file);
+    return {
+      entries,
+      assign: (next) => {
+        manifest.workspaces = next;
+      },
+    };
+  }
+  if (typeof value === 'object' && value !== null) {
+    const table = value as Record<string, unknown>;
+    const packages = table['packages'];
+    return {
+      entries: packages === undefined ? [] : stringList(packages, file),
+      assign: (next) => {
+        table['packages'] = next;
+      },
+    };
+  }
+  throw new BuilderError(
+    'workspace.bad-type',
+    `\`workspaces\` in \`${file}\` must be an array of globs or an object with a \`packages\` array`,
+  );
+}
+
+function stringList(value: unknown, file: string): string[] {
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string')) {
+    throw new BuilderError(
+      'workspace.bad-type',
+      `\`workspaces\` in \`${file}\` must contain strings only`,
+    );
+  }
+  return [...(value as string[])];
+}
+
+function parseManifest(text: string, file: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new BuilderError(
+      'workspace.parse',
+      `invalid JSON in \`${file}\`: ${errorMessage(error)}`,
+    );
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new BuilderError('workspace.parse', `\`${file}\` must contain a JSON object`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function readFileOrUndefined(file: string): string | undefined {
+  try {
+    return readFileSync(file, 'utf8');
+  } catch (error) {
+    if (isErrno(error, 'ENOENT')) return undefined;
+    throw new BuilderError('workspace.read', `cannot read \`${file}\`: ${errorMessage(error)}`);
+  }
+}
+
+/** The `packages:` block, one indented entry per pattern. */
+function manifestBlock(patterns: readonly string[], indent: string): string[] {
+  return ['packages:', ...unique(patterns).map((pattern) => `${indent}- "${pattern}"`)];
+}
+
+/** `- "addons/*"` → `addons/*`; unquoted or single-quoted entries too. */
+function unquote(value: string): string {
+  if (value.length >= 2) {
+    const first = value[0];
+    const last = value[value.length - 1];
+    if ((first === '"' || first === "'") && last === first) return value.slice(1, -1);
+  }
+  return value;
+}
+
+function unique(patterns: readonly string[]): string[] {
+  return [...new Set(patterns)];
+}
+
+function writeAtomically(file: string, text: string): void {
+  const temporary = `${file}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temporary, text);
+    renameSync(temporary, file);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw new BuilderError('workspace.write', `cannot write \`${file}\`: ${errorMessage(error)}`);
+  }
+}
+
+function isErrno(error: unknown, code: string): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { code?: unknown }).code === code
+  );
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
