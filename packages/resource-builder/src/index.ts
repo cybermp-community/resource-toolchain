@@ -6,6 +6,7 @@
  * one module.
  */
 
+export { assertRealmPackages, collectLayoutIssues, LAYOUT_LEGACY } from './addons/layout.js';
 export { resolveLocalAddons } from './addons/local.js';
 export type { AddonLock, LockEntry, LockSource } from './addons/lock.js';
 export { LOCK_FILENAME, LOCK_VERSION, readLock, writeLock } from './addons/lock.js';

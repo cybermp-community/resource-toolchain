@@ -20,6 +20,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { ensureProjectRealmPackages } from './fixtures/realmLayout.js';
 
 const CLI = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const PROJECT_BASIC = fileURLToPath(new URL('./fixtures/project-basic', import.meta.url));
@@ -36,6 +37,8 @@ function copyProject(label: string): string {
   // `verbatimSymlinks` keeps the committed `alias-hud -> hud` link relative, so
   // the copy stays self-contained instead of pointing back at the fixture tree.
   cpSync(PROJECT_BASIC, dir, { recursive: true, verbatimSymlinks: true });
+  // `project-basic` predates the realm split; the CLI checks the realm layout.
+  ensureProjectRealmPackages(dir);
   created.push(dir);
   return dir;
 }

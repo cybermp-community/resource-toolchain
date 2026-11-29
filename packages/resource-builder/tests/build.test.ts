@@ -20,6 +20,7 @@ import { buildProject } from '../src/build/index.js';
 import { checkProject } from '../src/check.js';
 import type { BuilderError } from '../src/errors.js';
 import { readResourceList } from '../src/serverToml.js';
+import { ensureProjectRealmPackages, ensureRealmPackages } from './fixtures/realmLayout.js';
 
 /**
  * The committed `project-basic` fixture is the source of every variant here:
@@ -41,6 +42,9 @@ function copyProject(label: string): string {
   // `verbatimSymlinks` keeps the committed `alias-hud -> hud` link relative, so
   // the copy stays self-contained instead of pointing back at the fixture tree.
   cpSync(PROJECT_BASIC, dir, { recursive: true, verbatimSymlinks: true });
+  // `project-basic` predates the realm split; give every copied source addon
+  // the `client`/`server` packages the layout requires.
+  ensureProjectRealmPackages(dir);
   created.push(dir);
   return dir;
 }
@@ -199,6 +203,7 @@ it('keeps a built browser directory when the next build skips it', async () => {
   const page = join(FIXTURE, 'addons/hud/browser/index.html');
   mkdirSync(join(FIXTURE, 'addons/hud/browser'), { recursive: true });
   writeFileSync(page, '<!doctype html><title>hud</title>\n');
+  ensureRealmPackages(join(FIXTURE, 'addons/hud'));
 
   await buildProject(FIXTURE, {});
   const built = join(FIXTURE, 'resources/hud/browser/index.html');
@@ -222,6 +227,7 @@ it('restores the browsers it moved when a later preserve move fails', async () =
     const dir = join(FIXTURE, 'addons', name, 'browser');
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'index.html'), `<!doctype html><title>${name}</title>\n`);
+    ensureRealmPackages(join(FIXTURE, 'addons', name));
   }
   await buildProject(FIXTURE, {});
 

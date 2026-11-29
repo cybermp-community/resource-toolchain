@@ -65,7 +65,11 @@ import {
   runPackageManager,
   type PackageManager,
 } from '../addons/sources/npm.js';
-import type { ResolvedAddon } from '../addons/types.js';
+import {
+  ADDON_REALMS,
+  type AddonRealm,
+  type ResolvedAddon,
+} from '../addons/types.js';
 import { loadConfigSync, writeAddonConfig } from '../config.js';
 import { BuilderError } from '../errors.js';
 import {
@@ -83,11 +87,9 @@ import {
 } from '../scaffold/types.js';
 import { ensureWorkspacePatterns } from '../scaffold/workspace.js';
 
-/** Every build target an addon may ship. */
-export const ADDON_REALMS = ['client', 'server', 'shared', 'browser'] as const;
-
-/** One build target of an addon. */
-export type AddonRealm = (typeof ADDON_REALMS)[number];
+// The realm names live with the addon types; re-exported here because
+// `create addon` is where callers have always found them.
+export { ADDON_REALMS, type AddonRealm };
 
 /** The realms a bare `create addon` scaffolds. */
 const DEFAULT_REALMS: readonly AddonRealm[] = ['client', 'server'];

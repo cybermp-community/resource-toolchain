@@ -16,6 +16,7 @@ import type { ResolvedAddon } from '../src/addons/types.js';
 import { buildLocalAddon } from '../src/build/local.js';
 import type { ProjectConfig } from '../src/config.js';
 import { prependToPath, writeFakeBinary } from './fixtures/fakeBinary.js';
+import { ensureRealmPackages } from './fixtures/realmLayout.js';
 
 const BUILD_DIR = realpathSync(fileURLToPath(new URL('./fixtures/project-build', import.meta.url)));
 
@@ -33,9 +34,12 @@ afterEach(() => {
 });
 
 function sourceAddon(dir: string, name: string): ResolvedAddon {
+  // The committed `project-build` fixtures predate the realm split: build a
+  // writable copy with the realm manifests the layout now requires.
+  const addonDir = dir === BUILD_DIR ? copiedFixture(name) : join(dir, name);
   return {
     name,
-    dir: join(dir, name),
+    dir: addonDir,
     version: '0.0.0',
     source: 'local',
     requires: [],
@@ -49,9 +53,15 @@ function sourceAddon(dir: string, name: string): ResolvedAddon {
  * those behind in the working tree.
  */
 function copiedAddon(name: string): ResolvedAddon {
-  const base = join(ROOT, 'addons');
-  cpSync(join(BUILD_DIR, name), join(base, name), { recursive: true });
-  return sourceAddon(base, name);
+  return sourceAddon(BUILD_DIR, name);
+}
+
+/** Copy one committed fixture addon into the scratch tree and migrate it. */
+function copiedFixture(name: string): string {
+  const target = join(ROOT, 'addons', name);
+  cpSync(join(BUILD_DIR, name), target, { recursive: true });
+  ensureRealmPackages(target);
+  return target;
 }
 
 function config(): ProjectConfig {

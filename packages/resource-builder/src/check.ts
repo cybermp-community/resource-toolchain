@@ -33,6 +33,7 @@
 import { validateAddon, type Issue } from '@cybermp-community/addon';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { collectLayoutIssues } from './addons/layout.js';
 import { plannedResources, validateProjectSettings } from './build/index.js';
 import { BuilderError } from './errors.js';
 import { resolveProject } from './project.js';
@@ -88,6 +89,10 @@ export async function checkProject(
   for (const addon of ordered) {
     const result = await validateAddon(addon.dir, { kind: addon.kind });
     issues.push(...result.issues);
+    // A source addon that still uses the single-package layout would build a
+    // tree without realm packages; report it here with the same code `build`
+    // refuses with, so `check` is the CI gate for the migration too.
+    if (addon.kind === 'source') issues.push(...collectLayoutIssues(addon));
   }
 
   return { ok: issues.every((issue) => issue.level !== 'error'), issues };

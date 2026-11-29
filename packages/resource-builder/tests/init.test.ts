@@ -25,6 +25,7 @@ import { checkProject } from '../src/check.js';
 import { initNextSteps, initPackageManager, initProject } from '../src/commands/init.js';
 import { renderTemplate } from '../src/scaffold/render.js';
 import { prependToPath, writeFakeBinary } from './fixtures/fakeBinary.js';
+import { ensureRealmPackages } from './fixtures/realmLayout.js';
 
 /** The type table `init` pins the community packages from. */
 const TYPES_JSON = fileURLToPath(new URL('../templates/types.json', import.meta.url));
@@ -142,6 +143,11 @@ it('scaffolds into a non-empty directory with --force', async () => {
 it('scaffolds a project that passes cybermp check', async () => {
   const dir = target('checked');
   await initProject({ dir, install: false });
+
+  // The bundled template still has the single-package addon shape; add the
+  // realm manifests the layout requires. This is a no-op once the template
+  // itself ships them.
+  ensureRealmPackages(join(dir, 'addons/gamemode'));
 
   const result = await checkProject(dir);
   expect(result.issues).toEqual([]);

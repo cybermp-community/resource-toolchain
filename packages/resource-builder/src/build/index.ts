@@ -36,6 +36,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { chmod, cp, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
+import { assertRealmPackages } from '../addons/layout.js';
 import {
   claimOwnedDir,
   cleanOwnedDirs,
@@ -137,9 +138,12 @@ export async function buildProject(
 
   // A source manifest the build cannot honour — today a `shared_script`, which
   // no bundle produces — must fail before the cleanup stage, not after the
-  // dangling line has been materialized.
+  // dangling line has been materialized. The realm layout is checked first:
+  // a legacy single-package addon has no package to build into.
   for (const addon of selected) {
-    if (addon.kind === 'source') await assertSourceManifestSupported(addon);
+    if (addon.kind !== 'source') continue;
+    assertRealmPackages(addon);
+    await assertSourceManifestSupported(addon);
   }
 
   const registryPath = join(config.workDir, REGISTRY_FILENAME);
