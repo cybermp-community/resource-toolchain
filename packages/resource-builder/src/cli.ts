@@ -37,6 +37,7 @@ import {
 } from './commands/addons.js';
 import { ADDON_REALMS, type AddonRealm, createAddon } from './commands/create.js';
 import { initNextSteps, initProject } from './commands/init.js';
+import { packAddon } from './commands/pack.js';
 import { BuilderError } from './errors.js';
 import {
   createInquirerPrompter,
@@ -87,6 +88,7 @@ Usage:
   cybermp update [name] [dir] [--to=<tag>]
   cybermp download [dir] [--platform=<win|linux>] [--version=<tag>] [--latest]
   cybermp run [dir] [--prod]
+  cybermp pack <name> [dir] [--out=<dir>] [--name=<package>] [--tarball] [--dry-run]
 
 Commands:
   init [dir]   Scaffold a project from the template shipped with this package
@@ -115,6 +117,12 @@ Commands:
   download     Fetch the CyberMP server binaries for server.platforms into
                workDir/mp/<platform>.
   run          Start the downloaded server with the project as its cwd.
+  pack <name>  Build one local source addon into a publishable prebuilt
+               package directory (default <workDir>/pack/<name>): every file
+               resource.toml references, client/server bundles, the browser
+               page and a distribution package.json validated as prebuilt.
+               --dry-run prints that package.json and the file list and writes
+               nothing; --tarball runs \`<pm> pack\` in the result.
 
 Options:
   --template=<name>    Project template to render (init; default: project-default).
@@ -151,6 +159,12 @@ Options:
   --version=<tag>      Server release tag to download (download).
   --latest             Download the latest server release (download).
   --prod               Start the server with NODE_ENV=production (run).
+  --out=<dir>          Destination directory for \`pack\` (default:
+                       <workDir>/pack/<name>).
+  --name=<package>     npm name of the packed package (pack; default: the name
+                       of the addon's own package.json).
+  --tarball            Run \`<pm> pack\` in the packed directory (pack).
+  --dry-run            Print what \`pack\` would write without writing it (pack).
   --progress=<mode>    Progress on stderr (every command): auto (a live line
                        on a terminal, silent otherwise), plain (milestone
                        lines) or off. Default: auto. \`check\` ignores it.
@@ -196,6 +210,14 @@ interface Flags {
   version?: string;
   latest?: boolean;
   prod?: boolean;
+  /** `pack` destination directory. */
+  out?: string;
+  /** `pack` package name override. */
+  name?: string;
+  /** Run the package manager's `pack` in the packed directory. */
+  tarball?: boolean;
+  /** Print what `pack` would write without writing it. */
+  'dry-run'?: boolean;
   /** Progress rendering: `auto` (default), `plain` or `off`. */
   progress?: string;
   /** Shorthand for `--progress=off`. */
@@ -237,6 +259,7 @@ const COMMAND_FLAGS: Record<string, ReadonlySet<keyof Flags>> = {
   update: new Set(['to']),
   download: new Set(['platform', 'version', 'latest']),
   run: new Set(['prod']),
+  pack: new Set(['out', 'name', 'tarball', 'dry-run']),
 };
 
 async function main(): Promise<void> {
@@ -322,6 +345,9 @@ async function main(): Promise<void> {
       return;
     case 'run':
       await runServe(args, flags);
+      return;
+    case 'pack':
+      await runPack(args, flags);
       return;
   }
 }
@@ -650,6 +676,59 @@ async function runServe(args: string[], flags: Flags): Promise<void> {
   });
 }
 
+/**
+ * `pack` — assemble one source addon into a publishable prebuilt package.
+ *
+ * stdout is the deliverable: the destination and (with `--tarball`) the
+ * tarball path, or with `--dry-run` the file list and the distribution
+ * `package.json` that would be written. Progress stays on stderr like every
+ * other command. An unknown or prebuilt addon name is a `BuilderError` (exit
+ * 1), because the project — not the invocation — is what cannot satisfy it.
+ */
+async function runPack(args: string[], flags: Flags): Promise<void> {
+  const [name, dir, ...surplus] = args;
+  if (name === undefined) {
+    usageError('`pack` needs an addon name');
+    return;
+  }
+  if (surplus.length > 0) {
+    usageError('`pack` takes an addon name and at most one directory');
+    return;
+  }
+  if (flags['dry-run'] === true && flags.tarball === true) {
+    usageError('`pack` takes `--dry-run` or `--tarball`, not both');
+    return;
+  }
+  if (flags.name !== undefined && flags.name.trim() === '') {
+    usageError('`--name` must not be empty');
+    return;
+  }
+
+  const progress = progressReporter(flags);
+  try {
+    const report = await packAddon(resolve(dir ?? process.cwd()), name, {
+      out: flags.out,
+      name: flags.name,
+      tarball: flags.tarball === true,
+      dryRun: flags['dry-run'] === true,
+      progress,
+    });
+
+    if (flags['dry-run'] === true) {
+      process.stdout.write(`would pack ${name} into ${report.dir}\n`);
+      for (const file of report.files) process.stdout.write(`  ${file}\n`);
+      process.stdout.write(`${JSON.stringify(report.packageJson, null, 2)}\n`);
+      return;
+    }
+
+    const tarball = report.tarball === undefined ? '' : ` (tarball ${report.tarball})`;
+    process.stdout.write(`packed ${name} into ${report.dir}${tarball}\n`);
+  } catch (error) {
+    progress.fail();
+    throw error;
+  }
+}
+
 function isServerPlatform(value: string): value is ServerPlatform {
   return value === 'win' || value === 'linux';
 }
@@ -827,6 +906,10 @@ function readOptions(argv: string[]): { flags: Flags; positionals: string[] } | 
         version: { type: 'string' },
         latest: { type: 'boolean' },
         prod: { type: 'boolean' },
+        out: { type: 'string' },
+        name: { type: 'string' },
+        tarball: { type: 'boolean' },
+        'dry-run': { type: 'boolean' },
         progress: { type: 'string' },
         quiet: { type: 'boolean' },
         verbose: { type: 'boolean' },

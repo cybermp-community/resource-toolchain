@@ -380,6 +380,52 @@ describe('cybermp progress flags', () => {
   });
 });
 
+describe('cybermp pack', () => {
+  it('packs a source addon and prints where it landed', () => {
+    const dir = copyProject('pack');
+
+    const r = run(['pack', 'hud'], dir);
+
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('packed hud into');
+    const pkg = JSON.parse(
+      readFileSync(join(dir, '.cybermp/pack/hud/package.json'), 'utf8'),
+    ) as { cybermp: unknown; files: string[] };
+    expect(pkg.cybermp).toEqual({ resource: 'hud', requires: ['gamemode'], build: false });
+    expect(pkg.files).toContain('client.js');
+  });
+
+  it('prints the package and writes nothing with --dry-run', () => {
+    const dir = copyProject('pack-dry');
+
+    const r = run(['pack', 'hud', '--dry-run'], dir);
+
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('would pack hud into');
+    expect(r.stdout).toContain('"build": false');
+    expect(r.stdout).toContain('client.js');
+    expect(existsSync(join(dir, '.cybermp/pack/hud'))).toBe(false);
+  });
+
+  it('exits 2 for a missing addon name', () => {
+    const dir = copyProject('pack-no-name');
+
+    const r = run(['pack'], dir);
+
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('Usage:');
+  });
+
+  it('exits 2 for --dry-run with --tarball', () => {
+    const dir = copyProject('pack-both');
+
+    const r = run(['pack', 'hud', '--dry-run', '--tarball'], dir);
+
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('--dry-run');
+  });
+});
+
 describe('cybermp usage errors', () => {
   it('exits 2 and prints usage when no command is given', () => {
     const r = run([]);

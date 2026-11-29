@@ -76,6 +76,26 @@ Wire it into `prepublishOnly`:
 `cybermp-addon schema` prints the path of the `resource.toml` JSON Schema, for
 completion and diagnostics in Taplo or any schema-aware TOML editor.
 
+### Publishing a local addon
+
+An addon authored inside a project is a source workspace: realm packages and
+TypeScript, which npm cannot hand to another project as an addon. `cybermp pack`
+builds one into a prebuilt package — the client/server bundles, the browser
+page, every file `resource.toml` references, and a distribution `package.json`
+with `cybermp.build: false` and a `files` list covering all of it — and
+validates the result the same way an installing project would:
+
+```console
+$ pnpm exec cybermp pack hud
+packed hud into .cybermp/pack/hud
+$ npm publish .cybermp/pack/hud
+```
+
+`--out=<dir>` writes the package elsewhere, `--name=<package>` renames it,
+`--dry-run` prints the `package.json` and file list without writing, and
+`--tarball` runs the project's package manager's `pack` in the destination.
+The project's `resources/`, `server.toml` and lock file are never touched.
+
 ## Quick start
 
 ```bash

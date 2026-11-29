@@ -36,7 +36,7 @@ pnpm exec cybermp run                 # start the server
 | `cybermp.lock.json` | Committed record of addons that did not come from npm (releases and local paths), with their sha256. |
 | `server.toml` | The server configuration. **Always** at the project root (the server reads it from its working directory and has no path flag); the build rewrites its `resources` array and nothing else. |
 | `resources/` | `resourcesDir` — what the server gets as `-rdir`. The build writes addon directories there and tracks which ones it owns in `built.json`. |
-| `.cybermp/` | `workDir` — build state: compiler cache, unpacked release addons, `built.json` (which directories the build owns) and `.addons.json` (what was built). Deleting it between builds is safe; the build recreates it, except that it then no longer remembers which directories in `resourcesDir` it owns. |
+| `.cybermp/` | `workDir` — build state: compiler cache, unpacked release addons, `built.json` (which directories the build owns), `.addons.json` (what was built) and `pack/` (packages produced by `cybermp pack`). Deleting it between builds is safe; the build recreates it, except that it then no longer remembers which directories in `resourcesDir` it owns. |
 | `addons/` | Local source addons, matched by `addons.local`. |
 
 ## Configuration
@@ -106,6 +106,7 @@ cybermp install [dir] [--pm=<pm>]
 cybermp update [name] [dir] [--to=<tag>]
 cybermp download [dir] [--platform=<win|linux>] [--version=<tag>] [--latest]
 cybermp run [dir] [--prod]
+cybermp pack <name> [dir] [--out=<dir>] [--name=<package>] [--tarball] [--dry-run]
 ```
 
 `<dir>` is the project directory and defaults to the current directory.
@@ -123,6 +124,7 @@ cybermp run [dir] [--prod]
 | `update` | Re-resolves releases to the latest tag (a pinned tag stays pinned unless `--to` is given) and recomputes the hash of local path addons. |
 | `download` | Downloads the CyberMP server builds for `server.platforms` (or `--platform`) into `<workDir>/mp/<platform>`. `--version` and `--latest` are mutually exclusive. |
 | `run` | Starts `<workDir>/mp/<platform>/cybermp-server -run -rdir=<resourcesDir>` with the project as its working directory; `--prod` sets `NODE_ENV=production`, otherwise `development`. A non-zero server exit becomes the CLI's exit code. |
+| `pack` | Builds one local source addon into a publishable prebuilt package under `<workDir>/pack/<name>`: every `file` path, the client/server bundles, the browser page, and a distribution `package.json` (`cybermp.build: false`, a `files` list of everything produced) validated as prebuilt. See [Publishing an addon](#publishing-an-addon). |
 
 Notes on the build flags:
 
@@ -189,6 +191,50 @@ an error.
 
 `add` and `update` write `cybermp.config.json` only through its `addons` keys;
 the rest of your configuration and comments are left alone.
+
+## Publishing an addon
+
+A local addon is a *source* addon: a root package holding the `cybermp` marker
+and one workspace package per realm. That is not what another project installs —
+a published addon must already contain its built scripts, its browser page and
+every file `resource.toml` references. `cybermp pack` performs that translation:
+
+```bash
+pnpm exec cybermp pack hud              # -> .cybermp/pack/hud
+npm publish .cybermp/pack/hud           # or: pnpm publish <dir>
+```
+
+The package is assembled in `<workDir>/pack/.staging/<name>` and moved to
+`<workDir>/pack/<name>` only after it passes validation:
+
+1. `resource.toml` is copied verbatim and every `file` glob match is copied with
+   its relative path (`.reds` sources and data assets included). For a source
+   addon the `browser/` subtree is not copied — the build supplies it.
+2. `<pm run build>`-equivalent local build: `client.js` and `server.js` are
+   bundled with esbuild and the browser page is built or copied, exactly as
+   `cybermp build` does it.
+3. A distribution `package.json` is written: the addon root's name, version and
+   description (omitted when absent), `type: "module"`, no `private`, no
+   `scripts` and no dependencies, the `cybermp` marker with `build: false` and
+   `requires` when the addon has any, and `files` — every produced path — so npm
+   cannot drop a file the manifest references.
+4. The tree is validated with the same prebuilt pass an installing project
+   runs, plus a builder-side check that every manifest-referenced path is in
+   `files` and exists. A failure removes staging and leaves no output.
+
+Nothing outside `pack/` is written: `resources/`, `server.toml`,
+`cybermp.lock.json` and the build record are untouched.
+
+| Flag | Effect |
+| --- | --- |
+| `--out=<dir>` | Write the package directory there instead of `<workDir>/pack/<name>`. An existing directory is replaced only when it holds a `package.json`, so a typo cannot delete an unrelated tree. |
+| `--name=<package>` | npm name of the packed package (default: the addon root's own name). |
+| `--dry-run` | Print the file list and the distribution `package.json`, write nothing. |
+| `--tarball` | Run the project's package manager's `pack` in the destination and print the tarball it wrote. |
+
+Only a source addon can be packed (`pack.not-source` otherwise); an addon name
+that matches nothing is `pack.unknown-addon`. The packed package is published
+like any npm package and resolved by `cybermp add <package>` on the other side.
 
 ## The lock file
 
