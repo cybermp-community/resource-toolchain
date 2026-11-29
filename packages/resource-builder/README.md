@@ -84,6 +84,11 @@ The client and server depend on the shared package with `workspace:*` under
 pnpm and bun; npm and yarn do not understand the protocol and use `*`, linking
 the member by its version.
 
+A browser package with a `scripts.build` is run through the manager its own
+directory declares (or its lockfile), falling back to the project root's
+declaration or lockfile and then to npm. The generated browser packages declare
+nothing, so they build with the workspace manager.
+
 `check` reports a source addon that still uses the legacy single-package layout
 as `layout.legacy` errors, and `build` refuses it with the same code before the
 cleanup stage, so nothing in `resources/` is touched. The checks are:
@@ -177,7 +182,7 @@ cybermp pack <name> [dir] [--out=<dir>] [--name=<package>] [--tarball] [--dry-ru
 command also accepts `--yes` (accept defaults, never prompt), `--no-input`
 (never prompt; a missing required value is a usage error),
 `--progress=<auto|plain|off>`, `--quiet` (`--progress=off`) and `--verbose`
-(stream the package manager's output).
+(stream package-manager and browser build command output).
 
 | Command | What it does |
 | --- | --- |
@@ -300,8 +305,8 @@ Output contract, because CI reads it:
 - Progress is stderr-only: `--progress=auto` (default; a live line on a TTY,
   silent on a pipe), `--progress=plain` (stage start, 25/50/75 % crossings and
   completion) or `--progress=off`. `--quiet` is `off` and wins over
-  `--progress`; `--verbose` streams the package manager's output. `check` never
-  reports progress.
+  `--progress`; `--verbose` streams package-manager and browser build command
+  output. `check` never reports progress.
 - Failures are `BuilderError`s: the message is `<code>: <human message>` and the
   code is stable and machine-readable, shaped `area.reason` (`config.parse`,
   `path.missing`, `manifest.legacy-files`, `layout.legacy`, `compiler.integrity`,
@@ -383,7 +388,7 @@ in `addons/<name>/browser` and leaves that command's `dist` directory there
 | `--name=<package>` | npm name of the packed package (default: the addon root's own name). |
 | `--dry-run` | Print the file list and the distribution `package.json`; no package directory is written, but the browser build still runs and updates the addon's `browser/dist`, exactly as `cybermp build` does. |
 | `--tarball` | Run the project's package manager's `pack`, verify the archive against the distribution files and print the tarball it wrote. |
-| `--verbose` | Stream the real tarball command's output to stderr, one clean line at a time. |
+| `--verbose` | Stream the browser build and real tarball command's output to stderr, one clean line at a time. |
 
 Only a source addon can be packed (`pack.not-source` otherwise); an addon name
 that matches nothing is `pack.unknown-addon`. The packed package is published

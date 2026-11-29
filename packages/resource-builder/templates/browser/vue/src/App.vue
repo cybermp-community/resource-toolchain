@@ -7,6 +7,7 @@
 
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue';
+import { onCefMessage } from './bridge';
 
 const message = ref('CEF page ready');
 
@@ -15,8 +16,16 @@ const onMessage = (text: string) => {
   message.value = text;
 };
 
-onMounted(() => mp.events.on('gamemode:sendToCef', onMessage));
-onUnmounted(() => mp.events.off('gamemode:sendToCef', onMessage));
+// The bridge is absent under `vite`/`vite preview`; the no-op unsubscribe
+// keeps the starter content on screen there.
+let unsubscribe: (() => void) | undefined;
+
+onMounted(() => {
+  unsubscribe = onCefMessage(onMessage);
+});
+onUnmounted(() => {
+  unsubscribe?.();
+});
 </script>
 
 <style scoped>

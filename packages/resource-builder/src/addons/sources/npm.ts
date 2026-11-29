@@ -33,6 +33,7 @@ import {
   validateAddon,
 } from '@cybermp-community/addon';
 import { BuilderError, invalidAddonError } from '../../errors.js';
+import { lineWriter } from '../../lines.js';
 import type { ProgressReporter } from '../../progress.js';
 import type { ResolvedAddon } from '../types.js';
 import type { NpmAddonSpec } from './spec.js';
@@ -90,16 +91,17 @@ const LOCKFILES: readonly { file: string; pm: PackageManager }[] = [
 ];
 
 /**
- * Pick the package manager for `root`.
+ * Pick the package manager `root` itself declares, or `undefined` when it
+ * declares none.
  *
- * Explicit wins; then the root `package.json` `packageManager` field; then a
- * lockfile; then npm. A `packageManager` such as `deno@2` is `pm.unsupported`
- * instead of silently falling back, because driving a project with another
- * manager would leave two lockfiles disagreeing.
+ * The root `package.json` `packageManager` field wins over a lockfile. A
+ * `packageManager` such as `deno@2` is `pm.unsupported` instead of silently
+ * falling back, because driving a project with another manager would leave two
+ * lockfiles disagreeing. Callers that have an enclosing project use this to
+ * distinguish "declares nothing" from the npm default, so they can fall back to
+ * the project root before choosing npm.
  */
-export function detectPackageManager(root: string, explicit?: PackageManager): PackageManager {
-  if (explicit !== undefined) return explicit;
-
+export function findPackageManager(root: string): PackageManager | undefined {
   const declared = declaredPackageManager(root);
   if (declared !== undefined) {
     if ((PACKAGE_MANAGERS as readonly string[]).includes(declared)) {
@@ -115,7 +117,18 @@ export function detectPackageManager(root: string, explicit?: PackageManager): P
   for (const lockfile of LOCKFILES) {
     if (existsSync(join(root, lockfile.file))) return lockfile.pm;
   }
-  return 'npm';
+  return undefined;
+}
+
+/**
+ * Pick the package manager for `root`.
+ *
+ * An explicit `--pm` wins; otherwise the declaration or lockfile
+ * {@link findPackageManager} sees; otherwise npm, which ships with Node.
+ */
+export function detectPackageManager(root: string, explicit?: PackageManager): PackageManager {
+  if (explicit !== undefined) return explicit;
+  return findPackageManager(root) ?? 'npm';
 }
 
 /**
@@ -317,44 +330,6 @@ export async function runPackageManager(
   }
 
   return { stdout: result.stdout, stderr: result.stderr };
-}
-
-/**
- * Split a child stream into lines before handing them to `write`.
- *
- * Chunks are arbitrary: a package manager can write half a line, then the rest
- * with the next chunk. Forwarding each chunk verbatim would leave a diagnostic
- * glued to a progress frame (or two lines merged); buffering here keeps every
- * forwarded line whole. `flush` emits a final partial line, which is common for
- * a prompt or a warning written without a trailing newline.
- */
-function lineWriter(write: (line: string) => void): {
-  write(chunk: string): void;
-  flush(): void;
-} {
-  let partial = '';
-  return {
-    write(chunk) {
-      partial += chunk;
-      let newline = partial.indexOf('\n');
-      while (newline >= 0) {
-        const line = stripCarriageReturn(partial.slice(0, newline));
-        partial = partial.slice(newline + 1);
-        write(line);
-        newline = partial.indexOf('\n');
-      }
-    },
-    flush() {
-      if (partial === '') return;
-      const line = stripCarriageReturn(partial);
-      partial = '';
-      write(line);
-    },
-  };
-}
-
-function stripCarriageReturn(line: string): string {
-  return line.endsWith('\r') ? line.slice(0, -1) : line;
 }
 
 /**

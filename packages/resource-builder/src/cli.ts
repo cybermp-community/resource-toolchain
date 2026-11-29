@@ -175,7 +175,7 @@ Options:
                        \`check\` ignores the flags; the other commands accept
                        them as no-ops.
   --quiet              Same as \`--progress=off\`, with the same no-op rule.
-  --verbose            Stream the package manager's output to stderr.
+  --verbose            Stream package-manager and browser build output to stderr.
   -h, --help           Show this help.
 
 Exit codes:
@@ -830,6 +830,7 @@ async function runBuild(args: string[], flags: Flags): Promise<void> {
       filter: flags.filter,
       noBrowser: flags['no-browser'] === true,
       noRedscripts: flags['no-redscripts'] === true,
+      verbose: flags.verbose === true,
       progress,
     });
     const names = report.addons.map((addon) => addon.name);

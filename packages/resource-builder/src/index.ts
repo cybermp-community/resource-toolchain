@@ -31,6 +31,7 @@ export type {
 } from './addons/sources/spec.js';
 export { parseAddonSpec } from './addons/sources/spec.js';
 export type { AddonKind, AddonSource, ResolvedAddon } from './addons/types.js';
+export type { BrowserBuildOptions } from './build/browser.js';
 export { runBrowserBuild } from './build/browser.js';
 export type { BuildOptions, BuildReport } from './build/index.js';
 export { buildProject } from './build/index.js';

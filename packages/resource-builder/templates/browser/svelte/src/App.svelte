@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { onCefMessage } from './bridge';
 
   let message = 'CEF page ready';
 
@@ -8,9 +9,11 @@
     message = text;
   };
 
+  // The bridge is absent under `vite`/`vite preview`; the no-op unsubscribe
+  // keeps the starter content on screen there.
   onMount(() => {
-    mp.events.on('gamemode:sendToCef', onMessage);
-    return () => mp.events.off('gamemode:sendToCef', onMessage);
+    const unsubscribe = onCefMessage(onMessage);
+    return () => unsubscribe();
   });
 </script>
 

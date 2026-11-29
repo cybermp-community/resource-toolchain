@@ -29,6 +29,7 @@ const COMMON_FILES = [
   'tsconfig.json',
   'env.d.ts',
   'src/global.d.ts',
+  'src/bridge.ts',
   'src/style.css',
 ];
 

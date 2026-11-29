@@ -85,6 +85,8 @@ export interface BuildOptions {
   noRedscripts?: boolean;
   /** Optional reporter for resolution, per-addon stages, redscripts and server.toml. */
   progress?: ProgressReporter;
+  /** Stream local addons' browser build command output to stderr. */
+  verbose?: boolean;
 }
 
 /** What one build did, for the CLI to print and for callers to inspect. */
@@ -206,6 +208,7 @@ async function runBuildProject(root: string, options: BuildOptions): Promise<Bui
         await buildLocalAddon(addon, config.resourcesDir, config, {
           noBrowser: options.noBrowser,
           progress,
+          verbose: options.verbose,
           label,
         });
       }

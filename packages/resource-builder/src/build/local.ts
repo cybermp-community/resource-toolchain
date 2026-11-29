@@ -91,6 +91,8 @@ export interface BuildLocalOptions {
   noBrowser?: boolean;
   /** Optional reporter for the client/server/browser stages. */
   progress?: ProgressReporter;
+  /** Stream the browser build command's output to stderr. */
+  verbose?: boolean;
   /** Stage prefix, e.g. `[1/2] hud`; defaults to the addon's own name. */
   label?: string;
 }
@@ -146,7 +148,11 @@ export async function buildLocalAddon(
   );
   if (options.noBrowser !== true) {
     progress?.stage(`${label}: browser`);
-    await runBrowserBuild(addon.dir, resourceDir, readBrowser(buildConfig['browser']));
+    await runBrowserBuild(addon.dir, resourceDir, readBrowser(buildConfig['browser']), {
+      verbose: options.verbose,
+      progress,
+      projectRoot: config.root,
+    });
   }
 }
 

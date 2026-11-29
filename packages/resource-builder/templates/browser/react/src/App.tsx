@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { onCefMessage } from './bridge';
 
 export default function App() {
   const [message, setMessage] = useState('CEF page ready');
@@ -7,12 +8,10 @@ export default function App() {
     const onMessage = (text: string) => {
       setMessage(text);
     };
-    // The client sends the REDscript result through `mp.events.emitCef`.
-    mp.events.on('gamemode:sendToCef', onMessage);
-
-    return () => {
-      mp.events.off('gamemode:sendToCef', onMessage);
-    };
+    // The client sends the REDscript result through `mp.events.emitCef`. The
+    // bridge is absent under `vite`/`vite preview`, where the starter content
+    // stays on screen instead.
+    return onCefMessage(onMessage);
   }, []);
 
   return (

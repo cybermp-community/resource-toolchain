@@ -135,7 +135,7 @@ export interface PackOptions {
   tarball?: boolean;
   /** Assemble, validate and print, but write no output directory. */
   dryRun?: boolean;
-  /** Stream the real tarball command's output to stderr. */
+  /** Stream the browser build and the real tarball command's output to stderr. */
   verbose?: boolean;
   /** Optional reporter for the assemble/validate/tarball stages. */
   progress?: ProgressReporter;
@@ -223,6 +223,7 @@ async function runPack(
     const manifest = await copyManifestAndFiles(addon, staging, [stagingRoot, target]);
     await buildLocalAddon(addon, stagingRoot, config, {
       progress: options.progress,
+      verbose: options.verbose,
       label: addon.name,
     });
 
