@@ -490,8 +490,9 @@ function sharedDependencySpec(packageManager: PackageManager): string {
  *
  * The browser page is a flavor tree of its own (`templates/browser/<flavor>`),
  * not part of `project-default`: one project template renders every browser
- * choice, and `--no-browser` removes the directory so a `--force` scaffold over
- * an old one leaves no CEF page behind.
+ * choice. The realm directory is cleared first for every choice: `--no-browser`
+ * must leave no CEF page behind, and a `--force` scaffold that switches flavor
+ * must not keep the previous one's files (`src/App.vue` next to `src/App.tsx`).
  *
  * Errors: `types.missing` when the browser pin was not resolved (it always is
  * for `init`), the `init.template-*` codes from the flavor render, and
@@ -505,15 +506,16 @@ async function materializeBrowser(
 ): Promise<void> {
   const dir = join(target, GAMEMODE_BROWSER_DIR);
 
-  if (browser === false) {
-    await rm(dir, { recursive: true, force: true }).catch((error: unknown) => {
-      throw new BuilderError(
-        'init.write',
-        `cannot remove \`${GAMEMODE_BROWSER_DIR}\`: ${errorMessage(error)}`,
-      );
-    });
-    return;
-  }
+  // Clear the realm for both choices: `--no-browser` removes it, and a flavor
+  // switch must not leave the previous flavor's entry files behind.
+  await rm(dir, { recursive: true, force: true }).catch((error: unknown) => {
+    throw new BuilderError(
+      'init.write',
+      `cannot remove \`${GAMEMODE_BROWSER_DIR}\`: ${errorMessage(error)}`,
+    );
+  });
+
+  if (browser === false) return;
 
   const pin = pins.get('browser');
   if (pin === undefined) {

@@ -64,8 +64,8 @@ Node and must not pull either in.
 So the source layout is:
 
 - the addon root is the contract only: `package.json` with the `cybermp` marker
-  (`resource`, `requires`, `build` entries) and `resource.toml`; no scripts, no
-  dependencies;
+  (`resource`, `requires`, `build` entries) and an optional `description`, plus
+  `resource.toml`; no scripts, no dependencies;
 - every realm — `client`, `server`, `shared`, `browser` — is a workspace package
   with its own `package.json`, `tsconfig.json` (extending the builder's
   `tsconfig.base.json`), `typecheck` script and dependencies. The `mp` global is

@@ -11,10 +11,12 @@ Two packages, both MIT and public on npm:
 | [`@cybermp-community/addon`](packages/addon) | `cybermp-addon` | The addon contract: `resource.toml` types, the `cybermp` package marker, the validator, and the `check`/`schema` commands an addon author runs before publishing. |
 | [`@cybermp-community/resource-builder`](packages/resource-builder) | `cybermp` | The project side: scaffolding, addon resolution from npm / GitHub / GitLab / URLs / paths, esbuild bundling, `server.toml`, redscript compilation, server binaries, and `run`. |
 
-Requirements: Node.js 22.13 or newer (the floor of `@inquirer/prompts`, the
-interactive prompt dependency). (This repository pins `pnpm@12.15.0` for its
-own workspace; a project scaffolded by `cybermp init` can use pnpm, npm, yarn
-or bun.)
+Requirements: Node.js 22.13 or newer, except Node 23.0–23.4 (the floor and
+the gaps of `@inquirer/prompts`, the interactive prompt dependency, whose range
+is `^22.13.0 || >=23.5.0`). Every manifest pins
+`engines.node >=22.13.0 <23 || >=23.5.0`. (This repository pins `pnpm@12.15.0`
+for its own workspace; a project scaffolded by `cybermp init` can use pnpm,
+npm, yarn or bun.)
 
 ## The addon contract
 
@@ -84,7 +86,7 @@ workspace package per realm. `cybermp create addon` writes that layout:
 
 ```text
 addons/hud/
-  package.json          # the marker: resource name and build entries
+  package.json          # the marker: resource name, build entries, description
   resource.toml         # scripts the build produces, cef_url/file if browser
   client/
     package.json        # @night-city/hud-client: typecheck and type package
@@ -138,8 +140,9 @@ $ npm publish .cybermp/pack/hud
 ```
 
 `--out=<dir>` writes the package elsewhere, `--name=<package>` renames it,
-`--dry-run` prints the `package.json` and file list without writing, and
-`--tarball` runs the project's package manager's `pack` in the destination.
+`--dry-run` prints the `package.json` and file list and writes no package (the
+browser build still runs, see below), and `--tarball` runs the project's
+package manager's `pack` in the destination.
 `pack` writes its package output under `<workDir>/pack/<name>` (or `--out`) and
 nothing else in the project: `resources/`, `server.toml` and the lock file are
 untouched. The one exception is the browser build: it runs the addon's own
@@ -231,9 +234,9 @@ the package manager's own output. `check` ignores progress. The one-line
 | `lint` | `biome check .` |
 | `typecheck` | the package manager's recursive form (`pnpm -r --if-present run typecheck`, `npm run typecheck --workspaces --if-present`, `bun run --filter '*' typecheck`, or the yarn equivalent) |
 
-It pins `engines.node >= 22.13.0` and the builder in its own
-`devDependencies`, so the project builds with the version it was scaffolded
-with.
+It pins the builder's own range, `engines.node >=22.13.0 <23 || >=23.5.0`,
+and the builder in its own `devDependencies`, so the project builds with the
+version it was scaffolded with.
 
 The template's `server.toml` ships the full `[core]` block — `nametags`, the
 gameplay restrictions, the `files` archive list (including `ArchiveXL`) — and

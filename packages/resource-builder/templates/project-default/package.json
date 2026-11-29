@@ -6,7 +6,7 @@
   "type": "module",
   "packageManager": "__PACKAGE_MANAGER_PIN__",
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=22.13.0 <23 || >=23.5.0"
   },
   "scripts": {
     "build": "cybermp build",

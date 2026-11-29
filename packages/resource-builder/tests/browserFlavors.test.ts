@@ -5,7 +5,14 @@
  * into a user's addon verbatim.
  */
 import { describe, expect, it } from 'vitest';
-import { BROWSER_FLAVORS, renderBrowserFlavor } from '../src/scaffold/browser.js';
+import {
+  BROWSER_FLAVORS,
+  renderBrowserFlavor,
+  type BrowserFlavor,
+} from '../src/scaffold/browser.js';
+
+/** A per-flavor value; the key type keeps `MAIN_ENTRY[flavor]` a string. */
+type ByFlavor = Record<BrowserFlavor, string>;
 
 /** Values a caller passes to `renderBrowserFlavor`; the shapes `create` uses. */
 const VARS = {
@@ -26,21 +33,21 @@ const COMMON_FILES = [
 ];
 
 /** The module each flavor's HTML loads. */
-const MAIN_ENTRY: Record<string, string> = {
+const MAIN_ENTRY: ByFlavor = {
   html: 'src/main.ts',
   react: 'src/main.tsx',
   vue: 'src/main.ts',
   svelte: 'src/main.ts',
 };
 
-const APP_ENTRY: Record<string, string> = {
+const APP_ENTRY: ByFlavor = {
   html: 'src/app.ts',
   react: 'src/App.tsx',
   vue: 'src/App.vue',
   svelte: 'src/App.svelte',
 };
 
-const TYPECHECK: Record<string, string> = {
+const TYPECHECK: ByFlavor = {
   html: 'tsc --noEmit',
   react: 'tsc --noEmit',
   vue: 'vue-tsc --noEmit',

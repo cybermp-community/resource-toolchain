@@ -61,15 +61,14 @@ export function addPatternsToPnpmWorkspace(
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
   const lines = text.split(eol);
 
-  const header = lines.findIndex((line) => /^packages\s*:/.test(line));
+  const header = findPackagesHeader(lines);
   if (header === -1) {
     const block = manifestBlock(patterns, DEFAULT_INDENT);
     if (text === '') return `${block.join(eol)}${eol}`;
     return [...block, '', ...lines].join(eol);
   }
 
-  const headerLine = lines[header] ?? '';
-  const inline = headerLine.slice(headerLine.indexOf(':') + 1).trim();
+  const inline = headerValue(lines[header] ?? '');
   if (inline.startsWith('[')) {
     return appendToFlowSequence(lines, header, patterns, eol);
   }
@@ -89,6 +88,25 @@ export function addPatternsToPnpmWorkspace(
   const added = missing.map((pattern) => `${entryIndent}- "${pattern}"`);
   lines.splice(lastEntry + 1, 0, ...added);
   return lines.join(eol);
+}
+
+/** The `packages:` header of a line: the key, any spacing before the colon, the colon. */
+const PACKAGES_HEADER = /^(packages\s*:)/;
+
+/** The one match both the header lookup and its value slice come from. */
+function packagesHeaderMatch(line: string): RegExpExecArray | null {
+  return PACKAGES_HEADER.exec(line);
+}
+
+/** Index of the `packages:` header line, or `-1`. */
+function findPackagesHeader(lines: readonly string[]): number {
+  return lines.findIndex((line) => packagesHeaderMatch(line) !== null);
+}
+
+/** The value after the `packages:` header, trimmed (`''` for a bare header). */
+function headerValue(line: string): string {
+  const match = packagesHeaderMatch(line);
+  return match === null ? '' : line.slice(match[0].length).trim();
 }
 
 /**
@@ -116,7 +134,10 @@ function appendToFlowSequence(
   const block = [...entries, ...missing].map(
     (pattern) => `${DEFAULT_INDENT}- "${pattern}"`,
   );
-  lines.splice(header, end - header + 1, `packages:${comment}`, ...block);
+  // Keep the header as written (`packages :` included) and its comment.
+  const headerMatch = packagesHeaderMatch(lines[header] ?? '');
+  const key = headerMatch === null ? 'packages:' : headerMatch[0];
+  lines.splice(header, end - header + 1, `${key}${comment}`, ...block);
   return lines.join(eol);
 }
 
@@ -214,11 +235,10 @@ function hasUnquotedClose(source: string): boolean {
 function pnpmPackageEntries(text: string): string[] {
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
   const lines = text.split(eol);
-  const header = lines.findIndex((line) => /^packages\s*:/.test(line));
+  const header = findPackagesHeader(lines);
   if (header === -1) return [];
 
-  const headerLine = lines[header] ?? '';
-  const inline = headerLine.slice(headerLine.indexOf(':') + 1).trim();
+  const inline = headerValue(lines[header] ?? '');
   if (inline.startsWith('[')) return readFlow(lines, header).entries;
   return scanPackages(lines, header).entries;
 }
@@ -244,7 +264,7 @@ function scanPackages(
     if (trimmed.startsWith('-')) {
       indent ??= line.slice(0, line.length - line.trimStart().length);
       last = index;
-      entries.push(unquote(trimmed.slice(1).trim()));
+      entries.push(entryScalar(trimmed.slice(1)));
     }
     index += 1;
   }
@@ -402,6 +422,20 @@ function unquote(value: string): string {
     if ((first === '"' || first === "'") && last === first) return value.slice(1, -1);
   }
   return value;
+}
+
+/**
+ * The scalar of one block entry, without a trailing `# …` comment.
+ *
+ * YAML starts a comment at ` #`, so `- "addons/*" # core workspace` lists
+ * `addons/*`; keeping the comment in the value would make the pattern look
+ * absent and append it a second time. Only the comparison uses this — the
+ * original line, comment included, is never rewritten.
+ */
+function entryScalar(raw: string): string {
+  const value = raw.trim();
+  const comment = value.indexOf(' #');
+  return unquote(comment === -1 ? value : value.slice(0, comment).trim());
 }
 
 function unique(patterns: readonly string[]): string[] {

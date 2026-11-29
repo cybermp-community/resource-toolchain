@@ -490,7 +490,11 @@ async function addonFiles(context: AddonContext): Promise<Map<string, string>> {
   return files;
 }
 
-/** `package.json` of the addon root: the marker, and nothing else. */
+/**
+ * `package.json` of the addon root: the `cybermp` marker plus an optional
+ * description — no scripts and no dependencies, because the realms own their
+ * manifests. `pack` copies the description into the published package.
+ */
 function addonManifest(
   name: string,
   packageName: string,
@@ -503,6 +507,7 @@ function addonManifest(
   return {
     name: packageName,
     version: '0.1.0',
+    description: `CyberMP addon \`${name}\`.`,
     private: true,
     type: 'module',
     cybermp: { resource: name, build },

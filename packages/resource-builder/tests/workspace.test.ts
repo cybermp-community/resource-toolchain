@@ -6,7 +6,7 @@
  *
  * Nothing here touches the network or runs a package manager.
  */
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -61,6 +61,41 @@ describe('addPatternsToPnpmWorkspace', () => {
     expect(out).toContain('    - "addons/*/shared"');
     expect(out.split('\r\n')).toHaveLength(text.split('\r\n').length + 1);
     expect(out).not.toMatch(/[^\r]\n/);
+  });
+
+  it('reads a block entry with a trailing comment as its glob', () => {
+    const text = 'packages:\n  - "addons/*" # core workspace\n\nallowBuilds:\n  esbuild: true\n';
+    const out = addPatternsToPnpmWorkspace(text, WORKSPACE_PATTERNS);
+
+    // `addons/*` is already listed; only the missing globs are appended, and
+    // the commented line survives as written.
+    expect(out).toContain('  - "addons/*" # core workspace');
+    expect(out.match(/- "addons\/\*"/g)).toHaveLength(1);
+    expect(out).toContain('  - "addons/*/client"');
+    expect(out).toContain('allowBuilds:');
+  });
+
+  it('returns a commented list unchanged when every pattern is present', () => {
+    const text = `packages:\n${WORKSPACE_PATTERNS.map((p) => `  - "${p}" # realm`).join('\n')}\n`;
+    expect(addPatternsToPnpmWorkspace(text, WORKSPACE_PATTERNS)).toBe(text);
+  });
+
+  it('reads the value of a packages header with space before the colon', () => {
+    const block = addPatternsToPnpmWorkspace('packages :\n  - "addons/*"\n', [
+      'addons/*',
+      'addons/*/shared',
+    ]);
+    expect(block.startsWith('packages :\n')).toBe(true);
+    expect(block).toContain('  - "addons/*/shared"');
+    expect(block.match(/- "addons\/\*"/g)).toHaveLength(1);
+
+    const flow = addPatternsToPnpmWorkspace('packages : ["addons/*"]\n', [
+      'addons/*',
+      'addons/*/shared',
+    ]);
+    expect(flow.startsWith('packages :\n')).toBe(true);
+    expect(flow).toContain('  - "addons/*"');
+    expect(flow).toContain('  - "addons/*/shared"');
   });
 
   it('turns an empty flow list into a block list', () => {

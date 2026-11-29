@@ -114,11 +114,13 @@ function plainReporter(stream: ProgressStream): ProgressReporter {
       if (percent === undefined) return;
 
       // Report every crossing an update skips over: a jump from 10% to 60%
-      // crossed both 25 and 50, and a captured log should show both.
+      // crossed both 25 and 50, and a captured log should show both. The
+      // milestone percent is the line's only percent: repeating the current
+      // one inside the byte text read as `25% 50 B of 100 B (50%)`.
       while (milestone < MILESTONES.length && percent >= (MILESTONES[milestone] ?? 100)) {
         const crossed = MILESTONES[milestone] ?? 100;
         milestone += 1;
-        line(`${withLabel(label)}${crossed}% ${bytesText(value)}`);
+        line(`${withLabel(label)}${crossed}% ${transferredText(value)}`);
       }
     },
     done(text) {
@@ -207,6 +209,16 @@ function bytesText(value: ProgressBytes): string {
   const percent = percentOf(value);
   if (percent === undefined || value.total === undefined) return received;
   return `${received} of ${formatBytes(value.total)} (${percent}%)`;
+}
+
+/**
+ * `50 B of 100 B`: the byte text without its percent, for a milestone line
+ * whose own label already states one.
+ */
+function transferredText(value: ProgressBytes): string {
+  const received = formatBytes(value.received);
+  if (value.total === undefined) return received;
+  return `${received} of ${formatBytes(value.total)}`;
 }
 
 /** `label` as a stage prefix; empty when no stage has started. */

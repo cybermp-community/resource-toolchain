@@ -28,8 +28,9 @@
  *    {@link validateAddon} with `kind: 'prebuilt'`, the same verdict an
  *    installing project gets;
  * 5. only then is the staging directory moved to `<workDir>/pack/<name>` (or
- *    the `--out` directory). `--dry-run` stops before the move, reports what
- *    would be written and removes staging.
+ *    the `--out` directory), and the `.staging` parent removed once it is
+ *    empty. `--dry-run` stops before the move, reports what would be written
+ *    and removes staging the same way.
  *
  * The staging directory shares nothing with a build: no `resourcesDir`, no
  * `server.toml`, no `built.json` registry and no `.addons.json` record is read
@@ -55,6 +56,7 @@ import {
   readdir,
   rename,
   rm,
+  rmdir,
   stat,
   writeFile,
 } from 'node:fs/promises';
@@ -63,7 +65,6 @@ import {
   filePatterns,
   isRemoteCefUrl,
   parseManifest,
-  readAddonPackage,
   SCRIPT_KEYS,
   scriptList,
   validateAddon,
@@ -191,12 +192,13 @@ async function runPack(
     }
 
     if (options.dryRun === true) {
-      await rm(staging, { recursive: true, force: true });
+      await clearStaging(staging, stagingRoot);
       progress?.done(`would pack ${addon.name} (${files.length} files)`);
       return { dir: destination, files, packageJson };
     }
 
     await publish(staging, destination);
+    await pruneStagingRoot(stagingRoot);
 
     const report: PackReport = { dir: destination, files, packageJson };
     if (options.tarball === true) {
@@ -266,33 +268,49 @@ async function readManifestText(addon: ResolvedAddon): Promise<string> {
  * `files` is the produced tree (minus `package.json` itself, which npm always
  * includes), so nothing the manifest references can be dropped by the
  * packlist. `requires` is omitted when empty, matching the addon marker's own
- * shape; a description is copied only when the addon root declares one — the
- * scaffolder does not, and inventing text would put a false claim on npm.
+ * shape; the addon root's `description` is copied only when it declares one —
+ * the root manifest is read once for both fields, and inventing text would put
+ * a false claim on npm.
  */
 function distributionPackage(
   addon: ResolvedAddon,
   files: readonly string[],
   overrideName: string | undefined,
 ): Record<string, unknown> {
-  const addonPackage = readAddonPackage(addon.dir);
-  const description = rootDescription(addon.dir);
+  const root = readRootManifest(addon);
 
   const marker: Record<string, unknown> = { resource: addon.name };
   if (addon.requires.length > 0) marker['requires'] = [...addon.requires];
   marker['build'] = false;
 
   return {
-    name: overrideName ?? addonPackage.name,
-    version: addonPackage.version,
-    ...(description === undefined ? {} : { description }),
+    name: overrideName ?? root.name,
+    version: addon.version,
+    ...(root.description === undefined ? {} : { description: root.description }),
     type: 'module',
     cybermp: marker,
     files: [...files],
   };
 }
 
-/** The addon root's `description`, when it declares a non-empty one. */
-function rootDescription(dir: string): string | undefined {
+/** The addon root fields `pack` copies into the distribution package. */
+interface RootManifest {
+  /** npm package name; the resource name when the manifest declares none. */
+  name: string;
+  /** The declared `description`, when it is a non-empty string. */
+  description?: string;
+}
+
+/**
+ * Read `<addon>/package.json` once for the fields the distribution manifest
+ * copies.
+ *
+ * Resolution already read and validated the same file (its `cybermp` marker is
+ * what made the addon a source addon), so a failure here is `pack.read` rather
+ * than a second `package.*` verdict.
+ */
+function readRootManifest(addon: ResolvedAddon): RootManifest {
+  const dir = addon.dir;
   let text: string;
   try {
     text = readFileSync(join(dir, 'package.json'), 'utf8');
@@ -311,8 +329,16 @@ function rootDescription(dir: string): string | undefined {
       `invalid \`package.json\` of \`${dir}\`: ${errorMessage(error)}`,
     );
   }
-  const description = isRecord(parsed) ? parsed['description'] : undefined;
-  return typeof description === 'string' && description.trim() !== '' ? description : undefined;
+
+  const manifest = isRecord(parsed) ? parsed : {};
+  const name = manifest['name'];
+  const description = manifest['description'];
+  return {
+    name: typeof name === 'string' && name.trim() !== '' ? name : addon.name,
+    ...(typeof description === 'string' && description.trim() !== ''
+      ? { description }
+      : {}),
+  };
 }
 
 /**
@@ -423,6 +449,32 @@ async function assertDestinationSafe(config: ProjectConfig, destination: string)
       'pack.out-exists',
       `\`${destination}\` exists and is not a package directory (no package.json); ` +
         'move it or pass another --out',
+    );
+  }
+}
+
+/**
+ * Remove the pack's staging tree and the `.staging` parent it leaves empty.
+ *
+ * The parent is shared by every pack of the run, so it is only removed when
+ * nothing else is in it; an error path (another addon still assembling) keeps
+ * it. The destination itself is never touched here.
+ */
+async function clearStaging(staging: string, stagingRoot: string): Promise<void> {
+  await rm(staging, { recursive: true, force: true });
+  await pruneStagingRoot(stagingRoot);
+}
+
+/** Drop an empty `.staging` directory; another pack's tree (or none) is left alone. */
+async function pruneStagingRoot(stagingRoot: string): Promise<void> {
+  try {
+    await rmdir(stagingRoot);
+  } catch (error) {
+    // ENOENT: already gone. ENOTEMPTY: another pack is still assembling.
+    if (isErrno(error, 'ENOENT') || isErrno(error, 'ENOTEMPTY')) return;
+    throw new BuilderError(
+      'pack.move',
+      `cannot remove the staging directory \`${stagingRoot}\`: ${errorMessage(error)}`,
     );
   }
 }

@@ -458,5 +458,8 @@ describe('cybermp usage errors', () => {
     expect(r.stdout).toContain('--browser=<html|react|vue|svelte>');
     expect(r.stdout).toContain('--yes');
     expect(r.stdout).toContain('--no-input');
+    // Progress flags are documented per command, not as universal.
+    expect(r.stdout).toContain('`build` and `download` report progress');
+    expect(r.stdout).toContain('`check` ignores the flags');
   });
 });

@@ -5,9 +5,10 @@ configuration, addon resolution from npm / GitHub / GitLab / URLs / local
 paths, esbuild bundling, `server.toml` maintenance, redscript compilation,
 server binaries and the `cybermp` CLI.
 
-Requires Node.js 22.13 or newer (the engine floor of the interactive prompt
-dependency, `@inquirer/prompts`, which is a runtime dependency of the CLI).
-`--yes`, `--no-input` and a non-TTY run never ask a question.
+Requires Node.js 22.13 or newer, except Node 23.0–23.4: `@inquirer/prompts`,
+the interactive prompt dependency, requires `^22.13.0 || >=23.5.0`, so the
+package's `engines.node` is `>=22.13.0 <23 || >=23.5.0`. `--yes`, `--no-input`
+and a non-TTY run never ask a question.
 
 ```bash
 npx @cybermp-community/resource-builder init my-project   # no install needed
@@ -49,7 +50,7 @@ A source addon is not a single npm package: its root `package.json` carries the
 
 ```text
 addons/hud/
-  package.json          # the marker: resource name + build entries, nothing else
+  package.json          # the marker: resource name, build entries, description
   resource.toml         # client_script, server_script; cef_url/file for browser
   client/
     package.json        # @night-city/hud-client: typecheck, type package
@@ -276,9 +277,9 @@ restrictions, the `files` archive list including `ArchiveXL`) and
 the generated and runtime directories through `files.includes`: `["**",
 "!**/resources", "!**/.cybermp", "!**/dist", "!**/logs", "!**/crashdumps",
 "!**/cache", "!**/mp"]`. Biome cannot read `cybermp.config.json`, so a custom
-`resourcesDir` must be added to `files.includes` by hand. The template pins
-`engines.node >= 22.13.0` and depends on the builder from its own
-`devDependencies`.
+`resourcesDir` must be added to `files.includes` by hand. The template pins the
+builder's own range, `engines.node >=22.13.0 <23 || >=23.5.0`, and depends on
+the builder from its own `devDependencies`.
 
 ## Exit codes and output
 
@@ -366,7 +367,7 @@ in `addons/<name>/browser` and leaves that command's `dist` directory there
 | --- | --- |
 | `--out=<dir>` | Write the package directory there instead of `<workDir>/pack/<name>`. An existing directory is replaced only when it holds a `package.json`, so a typo cannot delete an unrelated tree. |
 | `--name=<package>` | npm name of the packed package (default: the addon root's own name). |
-| `--dry-run` | Print the file list and the distribution `package.json`, write nothing. |
+| `--dry-run` | Print the file list and the distribution `package.json`; no package directory is written, but the browser build still runs and updates the addon's `browser/dist`, exactly as `cybermp build` does. |
 | `--tarball` | Run the project's package manager's `pack` in the destination and print the tarball it wrote. |
 
 Only a source addon can be packed (`pack.not-source` otherwise); an addon name

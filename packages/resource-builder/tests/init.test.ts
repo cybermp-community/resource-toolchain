@@ -250,9 +250,12 @@ it('writes an example addon with a cybermp marker and build settings', async () 
   expect(marker['resource']).toBe('gamemode');
   expect(marker['build']?.['client']?.['entry']).toBe('client/src/index.ts');
   expect(marker['build']?.['server']?.['entry']).toBe('server/src/index.ts');
-  // The root is the marker only: no browser build key (the browser is a
-  // package the layout check discovers from its directory), no dependencies,
-  // no scripts and no type packages.
+  // The root is the marker plus a description: no browser build key (the
+  // browser is a package the layout check discovers from its directory), no
+  // dependencies, no scripts and no type packages.
+  expect(addon['description']).toBe(
+    'Example CyberMP addon: client, server and shared realm packages with a browser page.',
+  );
   expect(Object.keys(marker['build'] ?? {}).sort()).toEqual(['client', 'server']);
   expect(addon['dependencies']).toBeUndefined();
   expect(addon['devDependencies']).toBeUndefined();
@@ -517,6 +520,27 @@ it('materializes the chosen browser flavor and CEF manifest lines', async () => 
   const manifest = read(dir, 'addons/gamemode/resource.toml');
   expect(manifest).toContain('cef_url = "./browser/index.html"');
   expect(manifest).toContain('file = ["./browser/**/*"]');
+});
+
+it('replaces the previous flavor on a --force scaffold', async () => {
+  const dir = target('browser-switch');
+  const browserDir = join(dir, 'addons/gamemode/browser');
+  await initProject({ dir, install: false, browser: 'vue' });
+  expect(existsSync(join(browserDir, 'src/App.vue'))).toBe(true);
+
+  await initProject({ dir, install: false, browser: 'react', force: true });
+
+  // The stale flavor is gone, not left beside the new one.
+  expect(existsSync(join(browserDir, 'src/App.vue'))).toBe(false);
+  expect(existsSync(join(browserDir, 'src/App.tsx'))).toBe(true);
+
+  const browser = readJson(join(browserDir, 'package.json'));
+  expect(browser['name']).toBe('browser-switch-gamemode-browser');
+  expect((browser['scripts'] as Record<string, string>)['typecheck']).toBe('tsc --noEmit');
+  expect((browser['dependencies'] as Record<string, string>)['react']).toBeDefined();
+  expect(
+    (browser['devDependencies'] as Record<string, string>)['@vitejs/plugin-react'],
+  ).toBeDefined();
 });
 
 it('defaults to the html browser flavor', async () => {

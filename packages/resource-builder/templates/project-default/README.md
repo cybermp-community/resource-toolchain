@@ -24,7 +24,7 @@ same commands.
 | --- | --- |
 | `cybermp.config.json` | Project settings: where addons live, build state directory, redscripts. |
 | `server.toml` | The server configuration. `cybermp build` rewrites `resources`; the `[core]` and `[core.overrides]` blocks are shipped in full. |
-| `addons/gamemode` | The example addon's root: the `cybermp` marker, and nothing else. |
+| `addons/gamemode` | The example addon's root: the `cybermp` marker plus a description — no scripts, no dependencies. |
 | `addons/gamemode/client` | The client realm package: its own `tsconfig.json`, typecheck and type package. |
 | `addons/gamemode/server` | The server realm package, with `@types/node` for the Node bundle. |
 | `addons/gamemode/shared` | A plain TypeScript package the other realms import by name. |
@@ -37,7 +37,7 @@ own, so dependencies and type packages stay isolated and the client and server
 can share code without a relative path:
 
 ```
-addons/gamemode/package.json            # the cybermp marker only
+addons/gamemode/package.json            # the cybermp marker and a description
 addons/gamemode/<realm>/package.json    # name, scripts, dependencies, type package
 addons/gamemode/<realm>/tsconfig.json   # extends the builder's tsconfig.base.json
 addons/gamemode/<realm>/src/index.ts

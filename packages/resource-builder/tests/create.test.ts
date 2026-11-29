@@ -135,9 +135,11 @@ it('scaffolds realm packages with isolated manifests', async () => {
 
   expect(dir).toBe(join(root, 'addons', 'hud'));
 
-  // The root package is only the marker: the realms own their manifests.
+  // The root package is the marker plus a description: the realms own their
+  // manifests, and `pack` copies the description into the published package.
   const pkg = readJson(join(dir, 'package.json'));
   expect(pkg['name']).toBe('night-city-hud');
+  expect(pkg['description']).toBe('CyberMP addon `hud`.');
   expect(pkg['devDependencies']).toBeUndefined();
   expect(pkg['dependencies']).toBeUndefined();
   expect(pkg['scripts']).toBeUndefined();

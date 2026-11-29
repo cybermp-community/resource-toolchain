@@ -122,7 +122,8 @@ Commands:
                resource.toml references, client/server bundles, the browser
                page and a distribution package.json validated as prebuilt.
                --dry-run prints that package.json and the file list and writes
-               nothing; --tarball runs \`<pm> pack\` in the result.
+               no package (the browser build still runs); --tarball runs
+               \`<pm> pack\` in the result.
 
 Options:
   --template=<name>    Project template to render (init; default: project-default).
@@ -164,11 +165,14 @@ Options:
   --name=<package>     npm name of the packed package (pack; default: the name
                        of the addon's own package.json).
   --tarball            Run \`<pm> pack\` in the packed directory (pack).
-  --dry-run            Print what \`pack\` would write without writing it (pack).
-  --progress=<mode>    Progress on stderr (every command): auto (a live line
-                       on a terminal, silent otherwise), plain (milestone
-                       lines) or off. Default: auto. \`check\` ignores it.
-  --quiet              Same as \`--progress=off\` (every command).
+  --dry-run            Print the file list and distribution package.json (pack);
+                       no package is written, but the browser build still runs.
+  --progress=<mode>    Progress on stderr: auto (a live line on a terminal,
+                       silent otherwise), plain (milestone lines) or off.
+                       Default: auto. \`build\` and \`download\` report progress;
+                       \`check\` ignores the flags; the other commands accept
+                       them as no-ops.
+  --quiet              Same as \`--progress=off\`, with the same no-op rule.
   --verbose            Stream the package manager's output to stderr.
   -h, --help           Show this help.
 
@@ -216,7 +220,7 @@ interface Flags {
   name?: string;
   /** Run the package manager's `pack` in the packed directory. */
   tarball?: boolean;
-  /** Print what `pack` would write without writing it. */
+  /** Print what `pack` would ship, writing no package directory. */
   'dry-run'?: boolean;
   /** Progress rendering: `auto` (default), `plain` or `off`. */
   progress?: string;

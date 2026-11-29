@@ -45,6 +45,9 @@ it('packs a source addon into a valid prebuilt package', async () => {
   expect(pkg['version']).toBe('1.1.0');
   expect(pkg['description']).toBe('Heads-up display for the pack tests.');
 
+  // The staging tree and its now-empty parent are gone.
+  expect(existsSync(join(root, '.cybermp', 'pack', '.staging'))).toBe(false);
+
   const validation = await validateAddon(report.dir, { kind: 'prebuilt' });
   expect(validation.issues).toEqual([]);
   expect(validation.ok).toBe(true);
@@ -102,7 +105,7 @@ it('prints the package without writing with --dry-run', async () => {
 
   expect(report.dir).toBe(join(root, '.cybermp', 'pack', 'hud'));
   expect(existsSync(report.dir)).toBe(false);
-  expect(existsSync(join(root, '.cybermp', 'pack', '.staging', 'hud'))).toBe(false);
+  expect(existsSync(join(root, '.cybermp', 'pack', '.staging'))).toBe(false);
   expect(existsSync(join(root, 'resources'))).toBe(false);
   expect(report.files).toEqual(expect.arrayContaining(['resource.toml', 'client.js']));
   expect(report.packageJson['files']).toEqual(report.files);

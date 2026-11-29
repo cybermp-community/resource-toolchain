@@ -52,8 +52,13 @@ describe('progress modes', () => {
     p.done('installed');
 
     expect(stream.text).toMatch(/downloading linux/);
-    expect(stream.text).toMatch(/50%/);
-    expect(stream.text).toMatch(/installed/);
+    // 50% of 100 B crosses 25 and 50: two lines, each with one percent.
+    expect(stream.text).toBe(
+      'downloading linux\n' +
+        'downloading linux: 25% 50 B of 100 B\n' +
+        'downloading linux: 50% 50 B of 100 B\n' +
+        'installed\n',
+    );
   });
 
   it('plain mode writes only the milestones an update crosses', () => {
@@ -66,12 +71,16 @@ describe('progress modes', () => {
     expect(stream.text.slice(afterStage)).not.toMatch(/%/);
 
     p.update({ received: 30, total: 100 });
-    expect(stream.text).toMatch(/25%/);
-    expect(stream.text).not.toMatch(/50%/);
+    // One line per crossing, each stating its percent exactly once: the
+    // milestone label, not `25% 30 B of 100 B (30%)`.
+    expect(stream.text.slice(afterStage)).toBe('downloading win: 25% 30 B of 100 B\n');
 
     p.update({ received: 60, total: 100 });
-    expect(stream.text).toMatch(/50%/);
-    expect(stream.text).toMatch(/60 B of 100 B/);
+    expect(stream.text.slice(afterStage)).toBe(
+      'downloading win: 25% 30 B of 100 B\n' +
+        'downloading win: 50% 60 B of 100 B\n',
+    );
+    expect(stream.text).not.toContain('(60%)');
   });
 
   it('plain mode writes text updates verbatim', () => {
