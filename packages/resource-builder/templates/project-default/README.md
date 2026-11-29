@@ -1,27 +1,29 @@
 # __PROJECT_NAME__
 
 A CyberMP project scaffolded by `cybermp init`: one project configuration, local
-addons under `addons/`, and a `server.toml` the build keeps in sync.
+addons under `addons/` as realm packages, and a `server.toml` the build keeps in
+sync. Requires Node.js 22.13 or newer.
 
 ## Getting started
 
 ```sh
 __PACKAGE_MANAGER__ install
-cybermp download   # fetch the CyberMP server binaries
-cybermp build      # build the addons and rewrite server.toml
-pnpm dev           # start the server against this project
+__PACKAGE_MANAGER__ run download   # fetch the CyberMP server binaries
+__PACKAGE_MANAGER__ run build      # build the addons and rewrite server.toml
+__PACKAGE_MANAGER__ run dev        # start the server against this project
 ```
 
-`pnpm prod` starts the server with `NODE_ENV=production`; both scripts delegate
-to `cybermp run`. (`npm run dev`, `yarn dev` and `bun run dev` work too — the
-script names are the same for every package manager.)
+`__PACKAGE_MANAGER__ run prod` starts the server with `NODE_ENV=production`;
+both scripts delegate to `cybermp run`. The script names are identical for
+every package manager — `npm run dev`, `yarn dev` and `bun run dev` are the
+same commands.
 
 ## Layout
 
 | Path | What it is |
 | --- | --- |
 | `cybermp.config.json` | Project settings: where addons live, build state directory, redscripts. |
-| `server.toml` | The server configuration. `cybermp build` rewrites `resources`. |
+| `server.toml` | The server configuration. `cybermp build` rewrites `resources`; the `[core]` and `[core.overrides]` blocks are shipped in full. |
 | `addons/gamemode` | The example addon's root: the `cybermp` marker, and nothing else. |
 | `addons/gamemode/client` | The client realm package: its own `tsconfig.json`, typecheck and type package. |
 | `addons/gamemode/server` | The server realm package, with `@types/node` for the Node bundle. |
@@ -47,9 +49,12 @@ server depend on the shared package — with `workspace:*` under pnpm and bun, a
 with `*` under npm and yarn, which link the member by its version.
 
 `cybermp check` and `cybermp build` reject a source addon that is still a single
-package: every realm directory needs a `package.json` with a name. Prebuilt
-addons (npm packages, release archives, `"build": false`) are not checked this
-way.
+package with `layout.legacy`: every realm directory needs a `package.json` with
+a name, a declared client/server entry must stay inside its realm, and
+`shared/package.json` must point `main` and `types` at its `.ts` entry. To move
+an older addon over, recreate it with `cybermp create addon <name>` and copy the
+sources into the generated realm packages. Prebuilt addons (npm packages,
+release archives, `"build": false`) are not checked this way.
 
 The `cybermp` marker is what makes a directory an addon:
 
@@ -72,7 +77,8 @@ automatically.
 The browser realm is a Vite app rendered from one of four flavors: `html`
 (vanilla TypeScript, the default), `react`, `vue` and `svelte`. `cybermp init`
 accepts `--browser=<flavor>` to pick one and `--no-browser` to leave the realm
-out; without either, the example addon gets the `html` page. When a browser
+out; `cybermp create addon <name> --browser=<flavor>` picks it for a new addon
+too. Without either, the example addon gets the `html` page. When a browser
 realm exists, `resource.toml` declares the page and the assets that ship with
 it:
 
@@ -88,14 +94,18 @@ and server scripts.
 
 | Command | What it does |
 | --- | --- |
-| `pnpm dev` | `cybermp run`: start the server against this project. |
-| `pnpm prod` | `cybermp run --prod`: the same, with `NODE_ENV=production`. |
-| `pnpm build` | Build every addon, materialize the resources, rewrite `server.toml`. |
-| `pnpm check` | Validate the project: addon manifests and the `server.toml` order. |
-| `pnpm download` | Fetch the server binaries into `.cybermp/mp`. |
-| `pnpm lint` | Run Biome over the project. |
-| `pnpm typecheck` | Typecheck every realm package recursively, in the manager's own form. |
+| `__PACKAGE_MANAGER__ run dev` | `cybermp run`: start the server against this project. |
+| `__PACKAGE_MANAGER__ run prod` | `cybermp run --prod`: the same, with `NODE_ENV=production`. |
+| `__PACKAGE_MANAGER__ run build` | Build every addon, materialize the resources, rewrite `server.toml`. |
+| `__PACKAGE_MANAGER__ run check` | Validate the project: addon manifests and the `server.toml` order. |
+| `__PACKAGE_MANAGER__ run download` | Fetch the server binaries into `.cybermp/mp`. |
+| `__PACKAGE_MANAGER__ run lint` | Run Biome over the project. |
+| `__PACKAGE_MANAGER__ run typecheck` | Typecheck every realm package recursively, in the manager's own form. |
 | `cybermp create addon <name>` | Scaffold another local addon. |
+
+`cybermp` lives in `node_modules/.bin`; if it is not on your `PATH`, run it
+through the package manager (`pnpm exec cybermp`, `npm exec cybermp`,
+`yarn cybermp`, `bun x cybermp`).
 
 The type packages each realm's `mp` global comes from are pinned by
 `cybermp init`: the official `@cybermp/*` packages by default. Pass

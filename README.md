@@ -11,9 +11,10 @@ Two packages, both MIT and public on npm:
 | [`@cybermp-community/addon`](packages/addon) | `cybermp-addon` | The addon contract: `resource.toml` types, the `cybermp` package marker, the validator, and the `check`/`schema` commands an addon author runs before publishing. |
 | [`@cybermp-community/resource-builder`](packages/resource-builder) | `cybermp` | The project side: scaffolding, addon resolution from npm / GitHub / GitLab / URLs / paths, esbuild bundling, `server.toml`, redscript compilation, server binaries, and `run`. |
 
-Requirements: Node.js 22 or newer. (This repository pins `pnpm@12.15.0` for
-its own workspace; a project scaffolded by `cybermp init` can use pnpm, npm,
-yarn or bun.)
+Requirements: Node.js 22.13 or newer (the floor of `@inquirer/prompts`, the
+interactive prompt dependency). (This repository pins `pnpm@12.15.0` for its
+own workspace; a project scaffolded by `cybermp init` can use pnpm, npm, yarn
+or bun.)
 
 ## The addon contract
 
@@ -76,6 +77,51 @@ Wire it into `prepublishOnly`:
 `cybermp-addon schema` prints the path of the `resource.toml` JSON Schema, for
 completion and diagnostics in Taplo or any schema-aware TOML editor.
 
+### Realm packages
+
+A source addon is a root package that holds the `cybermp` marker and one
+workspace package per realm. `cybermp create addon` writes that layout:
+
+```text
+addons/hud/
+  package.json          # the marker: resource name and build entries
+  resource.toml         # scripts the build produces, cef_url/file if browser
+  client/
+    package.json        # @night-city/hud-client: typecheck and type package
+    tsconfig.json       # extends .../resource-builder/tsconfig.base.json
+    src/index.ts
+    src/global.d.ts     # `mp` typed by the client package
+  server/               # the same, plus @types/node for the Node bundle
+  shared/               # main/types -> ./src/index.ts, imported by name
+  browser/              # the CEF page: a Vite app built from a flavor
+```
+
+`create addon` scaffolds `client,server` by default. `--shared` adds the shared
+realm, and `--browser=<html|react|vue|svelte>` adds the browser realm in that
+flavor (`html` when the flag names none). Every realm owns its `package.json`,
+`tsconfig.json`, scripts and dependencies: one TypeScript program cannot
+include two declarations of the `mp` global, and the toolchains differ (the
+browser page is a Vite app, the server bundle targets Node). The client and
+server import the shared package by name instead of a relative path across
+packages.
+
+The realm packages are workspace members — `pnpm-workspace.yaml` for pnpm,
+`package.json#workspaces` for npm, yarn and bun, with the five globs `addons/*`
+and `addons/*/{client,server,shared,browser}`. Under pnpm and bun the client
+and server depend on the shared package with `workspace:*`; npm and yarn do not
+understand that protocol and use `*`, linking the member by its version.
+
+`check` and `build` reject a source addon that is still a single package with
+`layout.legacy`. Every realm directory that exists or is named in
+`cybermp.build` needs a `package.json` with a non-empty `name`; a declared
+client/server entry must resolve inside its realm; `shared/package.json` must
+point `main` and `types` at a `.ts` entry inside `shared/`. Prebuilt addons
+(npm packages, release archives, local `"build": false`) ship files instead of
+realm sources and are never checked this way. To migrate an old addon, move its
+directory aside, run `cybermp create addon <name>` and move the sources into the
+generated realm packages; the error names every missing manifest. A partial
+migration fails the build before anything in `resources/` is touched.
+
 ### Publishing a local addon
 
 An addon authored inside a project is a source workspace: realm packages and
@@ -105,7 +151,7 @@ pnpm exec cybermp init night-city
 cd night-city
 
 # 2. add a local addon (client + server realms by default)
-pnpm exec cybermp create addon hud --realms=client,server,browser
+pnpm exec cybermp create addon hud --realms=client,server --shared --browser=react
 
 # 3. install an addon from elsewhere: npm, a GitHub/GitLab release,
 #    an archive URL, or a path
@@ -119,15 +165,22 @@ pnpm exec cybermp download   # server binaries into .cybermp/mp
 pnpm exec cybermp build      # bundles, resources, server.toml
 pnpm exec cybermp check      # validate without writing anything
 pnpm exec cybermp run        # start the server against this project
+pnpm dev                     # the template's alias for `cybermp run`
 ```
 
-`init` renders the `project-default` template (a pnpm workspace with one
-`gamemode` addon that has client, server, shared and Vue browser parts), pins
-the type packages and runs `<pm> install`; pass `--no-install` to skip that,
+`init` renders the `project-default` template (a workspace with one `gamemode`
+addon that has client, server, shared and browser realm packages), pins the
+type packages and runs `<pm> install`; pass `--no-install` to skip that,
 `--pm=npm|yarn|bun` to pick another manager, `--types=official` to pin the
-vendor type packages, or `--no-lint` to leave biome out. `create addon` is
-additive: it scaffolds `addons/<name>`, appends it to `addons.local` in
-`cybermp.config.json` and installs.
+vendor type packages, `--browser=html|react|vue|svelte` to choose the browser
+page (`html` by default), `--no-browser` to leave the realm out, or `--no-lint`
+to leave biome out. `create addon` is additive: it scaffolds
+`addons/<name>`, appends it to `addons.local` in `cybermp.config.json` when no
+existing glob already resolves it, and installs.
+
+The generated project has `dev` (`cybermp run`) and `prod` (`cybermp run
+--prod`, `NODE_ENV=production`) scripts alongside `build`, `check`, `download`,
+`lint` and `typecheck`; the names are identical under every package manager.
 
 The scaffold itself needs nothing installed:
 `npx @cybermp-community/resource-builder init night-city` (or `pnpm dlx` /
@@ -141,6 +194,53 @@ validates the addon and rolls the install back if validation fails; release
 installs are recorded with their sha256 in `cybermp.lock.json`, which is
 committed. `--copy` snapshots a local path into `./addons/<resource>` instead
 of registering it in place.
+
+### Interactive scaffolding and progress
+
+`init` and `create addon` ask for the values the flags leave open, but only
+when both stdin and stderr are terminals. `--yes` accepts every default without
+asking; `--no-input` never prompts, and a required value with no default (the
+addon name) is a usage error (exit `2`). Ctrl+C at a prompt exits `130` before
+anything is written, so a cancelled scaffold leaves no half-written tree. Every
+command accepts both flags, so a scripted call never blocks.
+
+Progress goes to **stderr**, never stdout: `--progress=auto` (the default — a
+live line on a terminal, silence on a pipe), `--progress=plain` (milestone
+lines for a captured log) or `--progress=off`. `--quiet` is shorthand for
+`--progress=off` and wins over an explicit `--progress`; `--verbose` streams
+the package manager's own output. `check` ignores progress. The one-line
+`built …` / `checked …` summary stays the only stdout line.
+
+## The project template
+
+`project-default` is a workspace, not a single package. Its root
+`package.json` carries the scripts every generated project documents:
+
+| Script | Command |
+| --- | --- |
+| `dev` | `cybermp run` |
+| `prod` | `cybermp run --prod` (`NODE_ENV=production`) |
+| `build` | `cybermp build` |
+| `check` | `cybermp check` |
+| `download` | `cybermp download` |
+| `lint` | `biome check .` |
+| `typecheck` | the package manager's recursive form (`pnpm -r --if-present run typecheck`, `npm run typecheck --workspaces --if-present`, `bun run --filter '*' typecheck`, or the yarn equivalent) |
+
+It pins `engines.node >= 22.13.0` and the builder in its own
+`devDependencies`, so the project builds with the version it was scaffolded
+with.
+
+The template's `server.toml` ships the full `[core]` block — `nametags`, the
+gameplay restrictions, the `files` archive list (including `ArchiveXL`) — and
+the `[core.overrides]` block, not just the keys a minimal server needs. The
+build rewrites only the `resources` array; every other line, comment and block
+is preserved.
+
+`biome.json` ignores the generated and runtime directories explicitly:
+`files.includes` is `["**", "!**/resources", "!**/.cybermp", "!**/dist",
+"!**/logs", "!**/crashdumps", "!**/cache", "!**/mp"]`. Biome cannot read
+`cybermp.config.json`, so a project that sets a custom `resourcesDir` must add
+that path to `files.includes` itself.
 
 ## Configuration
 
