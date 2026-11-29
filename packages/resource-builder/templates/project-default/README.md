@@ -1,101 +1,50 @@
-# __PROJECT_NAME__
+<h1 align="center">__PROJECT_NAME__</h1>
 
-A CyberMP project scaffolded by `cybermp init`: one project configuration, local
-addons under `addons/` as realm packages, and a `server.toml` the build keeps in
-sync. Requires Node.js 22.13 or newer.
+<p align="center">A CyberMP project scaffolded by <code>cybermp init</code>.</p>
 
-## Getting started
+<p align="center"><a href="./README.md">English</a> | <a href="./README.ru.md">Русский</a></p>
+
+## Quick start
+
+Requires Node.js `>=22.13.0 <23 || >=23.5.0`. If you skipped dependency installation during setup, run:
 
 ```sh
 __PACKAGE_MANAGER__ install
-__PACKAGE_MANAGER__ run download   # fetch the CyberMP server binaries
-__PACKAGE_MANAGER__ run build      # build the addons and rewrite server.toml
-__PACKAGE_MANAGER__ run dev        # start the server against this project
 ```
 
-`__PACKAGE_MANAGER__ run prod` starts the server with `NODE_ENV=production`;
-both scripts delegate to `cybermp run`. The script names are identical for
-every package manager — `npm run dev`, `yarn dev` and `bun run dev` are the
-same commands.
+Download the server, build the resources, then start the server from this project:
 
-## Layout
+```sh
+__PACKAGE_MANAGER__ run download
+__PACKAGE_MANAGER__ run build
+__PACKAGE_MANAGER__ run dev
+```
 
-| Path | What it is |
+Use `__PACKAGE_MANAGER__ run prod` to set `NODE_ENV=production`.
+
+## Where to work
+
+| Path | What to edit |
 | --- | --- |
-| `cybermp.config.json` | Project settings: where addons live, build state directory, redscripts. |
-| `server.toml` | The server configuration. `cybermp build` rewrites `resources`; the `[core]` and `[core.overrides]` blocks are shipped in full. |
-| `addons/gamemode` | The example addon's root: the `cybermp` marker plus a description — no scripts, no dependencies. |
-| `addons/gamemode/client` | The client realm package: its own `tsconfig.json`, typecheck and type package. |
-| `addons/gamemode/server` | The server realm package, with `@types/node` for the Node bundle. |
-| `addons/gamemode/shared` | A plain TypeScript package the other realms import by name. |
-| `addons/gamemode/browser` | The CEF page package, built with Vite into `dist/` and copied by the build. |
+| `cybermp.config.json` | Addon discovery, build directories, and REDscript settings. |
+| `server.toml` | Server settings, including `[core]` and `[core.overrides]`. The build updates only `resources`. |
+| `addons/gamemode/package.json` | The example addon's `cybermp` marker: resource name and build entries. |
+| `addons/gamemode/resource.toml` | Scripts, assets, and the CEF page when enabled. |
+| `addons/gamemode/client` / `addons/gamemode/server` | Client and server TypeScript, with separate dependencies and types. The server package includes `@types/node`. |
+| `addons/gamemode/shared` | TypeScript shared by client and server, imported by package name. |
+| `addons/gamemode/browser` | Optional CEF page. Vite builds `dist/`, which the builder copies into the resource. |
 
-## Realm packages
+`cybermp create addon <name>` scaffolds another local addon. The default `addons/*` glob discovers local addons. Each realm is its own workspace package (`pnpm-workspace.yaml` for pnpm, root `package.json#workspaces` for npm, yarn and bun). Client and server use `workspace:*` for the shared dependency with pnpm and bun, and `*` with npm and yarn.
 
-A realm (`client`, `server`, `shared`, `browser`) is a workspace package of its
-own, so dependencies and type packages stay isolated and the client and server
-can share code without a relative path:
-
-```
-addons/gamemode/package.json            # the cybermp marker and a description
-addons/gamemode/<realm>/package.json    # name, scripts, dependencies, type package
-addons/gamemode/<realm>/tsconfig.json   # extends the builder's tsconfig.base.json
-addons/gamemode/<realm>/src/index.ts
-```
-
-The realm packages are workspace members (`pnpm-workspace.yaml` for pnpm, the
-root `package.json#workspaces` array for npm, yarn and bun). The client and
-server depend on the shared package — with `workspace:*` under pnpm and bun, and
-with `*` under npm and yarn, which link the member by its version.
-
-`cybermp check` and `cybermp build` reject a source addon that is still a single
-package with `layout.legacy`: every realm directory needs a `package.json` with
-a name, a declared client/server entry must stay inside its realm, and
-`shared/package.json` must point `main` and `types` at its `.ts` entry. To move
-an older addon over, recreate it with `cybermp create addon <name>` and copy the
-sources into the generated realm packages. Prebuilt addons (npm packages,
-release archives, `"build": false`) are not checked this way.
-
-The `cybermp` marker is what makes a directory an addon:
-
-```json
-"cybermp": {
-  "resource": "gamemode",
-  "build": {
-    "client": { "entry": "client/src/index.ts" },
-    "server": { "entry": "server/src/index.ts" }
-  }
-}
-```
-
-Every directory matching `addons/*` is a local addon, so copy the example or
-scaffold a new one (`cybermp create addon <name>`) and it is picked up
-automatically.
+If `check` or `build` reports `layout.legacy`, move the old source addon aside, scaffold it again and move its sources into the realm packages. Each realm needs a named `package.json`; client and server entries must stay inside their realms, and `shared/package.json` must point `main` and `types` at a `.ts` entry there. Prebuilt addons are exempt.
 
 ## Browser page
 
-The browser realm is a Vite app rendered from one of four flavors: `html`
-(vanilla TypeScript, the default), `react`, `vue` and `svelte`. `cybermp init`
-accepts `--browser=<flavor>` to pick one and `--no-browser` to leave the realm
-out; `cybermp create addon <name> --browser=<flavor>` picks it for a new addon
-too. Without either, the example addon gets the `html` page. When a browser
-realm exists, `resource.toml` declares the page and the assets that ship with
-it:
+On a fresh project, `cybermp init` defaults to `html` (plain TypeScript). Use `--browser=<flavor>` to choose `html`, `react`, `vue` or `svelte`, or `--no-browser` to omit the page. Use `cybermp create addon <name> --browser=<flavor>` to give another addon a page.
 
-```toml
-cef_url = "./browser/index.html"
-file = ["./browser/**/*", "./assets/**/*"]
-```
+On `init --force`, files at scaffold paths are overwritten. If you omit the browser option, init keeps the existing recognized choice. Switching flavors or explicitly passing `--no-browser` removes the previous flavor's scaffold files, while files you added at other paths are kept.
 
-The example also ships a REDscript file, `assets/reds/TestReds.reds`. `cybermp
-build` collects every `.reds` matched by `file` and compiles it into
-`final_redscripts`; the client waits for `mp.game.onGameLoaded`, calls
-`mp.game.TestReds.Hello()` and sends the result to the page through
-`mp.events.emitCef('gamemode:sendToCef', …)`. Every browser flavor subscribes to
-that event and renders the text.
-
-`cybermp build --no-browser` skips the CEF build while still bundling the client
-and server scripts.
+The example compiles `assets/reds/TestReds.reds` into `final_redscripts` with the default settings. After the server replies to the client greeting, the client calls `mp.game.TestReds.Hello()` if available and sends the text to the CEF page when enabled. `cybermp build --no-browser` skips the page build but still bundles the client and server scripts.
 
 ## Commands
 
@@ -106,7 +55,7 @@ and server scripts.
 | `__PACKAGE_MANAGER__ run build` | Build every addon, materialize the resources, rewrite `server.toml`. |
 | `__PACKAGE_MANAGER__ run check` | Validate the project: addon manifests and the `server.toml` order. |
 | `__PACKAGE_MANAGER__ run download` | Fetch the server binaries into `.cybermp/mp`. |
-| `__PACKAGE_MANAGER__ run lint` | Run Biome over the project. |
+| `__PACKAGE_MANAGER__ run lint` | Run Biome if it was enabled during setup. |
 | `__PACKAGE_MANAGER__ run typecheck` | Typecheck every realm package recursively, in the manager's own form. |
 | `cybermp create addon <name>` | Scaffold another local addon. |
 

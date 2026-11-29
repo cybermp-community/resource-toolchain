@@ -1,45 +1,33 @@
-# @cybermp-community/resource-builder
+<h1 align="center">@cybermp-community/resource-builder</h1>
 
-The project side of the [CyberMP resource toolchain](../../README.md): project
-configuration, addon resolution from npm / GitHub / GitLab / URLs / local
-paths, esbuild bundling, `server.toml` maintenance, redscript compilation,
-server binaries and the `cybermp` CLI.
+<p align="center">Scaffold, build, and run CyberMP projects with the <code>cybermp</code> CLI.</p>
 
-Requires Node.js 22.13 or newer, except Node 23.0–23.4: `@inquirer/prompts`,
-the interactive prompt dependency, requires `^22.13.0 || >=23.5.0`, so the
-package's `engines.node` is `>=22.13.0 <23 || >=23.5.0`. `--yes`, `--no-input`
-and a non-TTY run never ask a question.
-
-```bash
-npx @cybermp-community/resource-builder init my-project   # no install needed
-pnpm add -D @cybermp-community/resource-builder           # or pin it in a project
-pnpm exec cybermp --help
-```
-
-An addon author does not need this package: the contract and the validator
-live in [`@cybermp-community/addon`](../addon).
+<p align="center"><a href="./README.md">English</a> | <a href="./README.ru.md">Русский</a></p>
 
 ## Quick start
 
+The package requires Node.js `>=22.13.0 <23 || >=23.5.0`. From the repository root, use the pnpm workspace to build the CLI and scaffold a project without installing its dependencies:
+
 ```bash
-pnpm exec cybermp init my-project     # render the project template
-cd my-project
-pnpm exec cybermp create addon hud    # scaffold addons/hud (client + server)
-pnpm exec cybermp download            # server binaries into .cybermp/mp
-pnpm exec cybermp build               # bundles, resources, server.toml
-pnpm exec cybermp run                 # start the server
-pnpm dev                              # the template's alias for the above
+pnpm install --frozen-lockfile
+pnpm run build
+node packages/resource-builder/dist/cli.js init my-project --yes --no-install
+node packages/resource-builder/dist/cli.js check my-project
 ```
+
+`check` validates the generated project and reports `0 errors, 0 warnings`. Follow the README in `my-project` to install its dependencies, download the server, build resources, and run it.
+
+The builder resolves addons from npm, GitHub, GitLab, archive URLs and local paths. It bundles scripts with esbuild, compiles REDscript, and keeps `server.toml` in sync. The addon contract and standalone validator live in [`@cybermp-community/addon`](../addon/README.md).
 
 ## Project layout
 
 | Path | What it is |
 | --- | --- |
 | `cybermp.config.json` | Optional project configuration. Every key has a default. |
-| `cybermp.lock.json` | Committed record of addons that did not come from npm (releases and local paths), with their sha256. |
+| `cybermp.lock.json` | Committed record of release and local-path addons, with SHA-256 integrity where available. |
 | `server.toml` | The server configuration. **Always** at the project root (the server reads it from its working directory and has no path flag); the build rewrites its `resources` array and nothing else. The template ships the full `[core]` and `[core.overrides]` blocks. |
 | `resources/` | `resourcesDir` — what the server gets as `-rdir`. The build writes addon directories there and tracks which ones it owns in `built.json`. |
-| `.cybermp/` | `workDir` — build state: compiler cache, unpacked release addons, `built.json` (which directories the build owns), `.addons.json` (what was built) and `pack/` (packages produced by `cybermp pack`). Deleting it between builds is safe; the build recreates it, except that it then no longer remembers which directories in `resourcesDir` it owns. |
+| `.cybermp/` | Default `workDir`: compiler cache, unpacked release addons, `built.json`, the `.addons.json` build report, and `pack/` output. Deleting it drops the record of owned `resourcesDir` directories. Run `cybermp install` to restore unpacked release addons. |
 | `addons/` | Local source addons, matched by `addons.local`. Each addon is a root package plus one workspace package per realm (`client`, `server`, `shared`, `browser`). |
 
 ## Realm packages
@@ -81,8 +69,8 @@ The realm packages are workspace members (`pnpm-workspace.yaml` for pnpm,
 `addons/*`, `addons/*/client`, `addons/*/server`, `addons/*/shared` and
 `addons/*/browser`. `create addon` adds any missing globs before it installs.
 The client and server depend on the shared package with `workspace:*` under
-pnpm and bun; npm and yarn do not understand the protocol and use `*`, linking
-the member by its version.
+pnpm and bun; scaffolds for npm and yarn use `*` to link the local member by
+version.
 
 A browser package with a `scripts.build` is run through the manager its own
 directory declares (or its lockfile), falling back to the project root's
@@ -146,7 +134,7 @@ the second lives in each addon's `package.json`).
 | `addons.disabled` | string[] | `[]` | Addons kept installed but neither built nor listed in `server.toml`. The only way to switch one off. |
 | `addons.extraResources` | string[] | `[]` | Hand-managed resources already in `resourcesDir`; copied into `server.toml` as they are. |
 | `redscripts.enabled` | boolean | `true` | Whether `final_redscripts` is built at all. |
-| `redscripts.compilerVersion` | string | `"0.5.31"` | Pinned `redscript-cli` version. `0.5.31` is the version that can read the shipped core baseline; `1.0.x` cannot. |
+| `redscripts.compilerVersion` | string | `"0.5.31"` | Pinned `redscript-cli` version. |
 | `redscripts.platform` | `"win" \| "linux"` | — | Platform whose compiler and core baseline are used. Resolved as this field, then `server.platforms[0]`, then the host platform. |
 | `redscripts.baseline` | string | `"core"` | `core` uses the downloaded core `final.redscripts`; `none` compiles with the core sources (needs `CYBERMP_REDSCRIPT_COMPILER`, because the pinned compiler requires `-b`); any other value is a path to a baseline file. |
 | `redscripts.output` | string | `"final_redscripts"` | Resource name of the compiled scripts: one lowercase path segment, never a name the project already uses. |
@@ -158,7 +146,7 @@ an addon's `package.json`, then the defaults.
 
 ## Commands
 
-```
+```text
 cybermp init [dir] [--template=<name>] [--types=<community|official>] [--pm=<pm>]
                     [--browser=<html|react|vue|svelte>|--no-browser]
                     [--no-install] [--no-lint] [--force]
@@ -186,11 +174,11 @@ command also accepts `--yes` (accept defaults, never prompt), `--no-input`
 
 | Command | What it does |
 | --- | --- |
-| `init` | Renders a project template (default `project-default`) into an empty directory, pins the type packages, runs `<pm> install` and prints the next steps. `--force` allows a non-empty directory and overwrites only the files the template names; `--no-lint` leaves biome out; `--no-install` skips the install; `--browser=<flavor>` picks the example addon's browser page (`html` by default, or the existing flavor on a refresh) and `--no-browser` leaves the realm out. Asks for unflagged values in a terminal. |
+| `init` | Renders a project template (default `project-default`) into an empty directory, pins the type packages, runs `<pm> install` and prints the next steps. `--force` allows a non-empty directory and refreshes scaffold files (see [The project template](#the-project-template)); `--no-lint` leaves biome out; `--no-install` skips the install; `--browser=<flavor>` picks the example addon's browser page (`html` by default, or the existing flavor on a refresh) and `--no-browser` leaves the realm out. Asks for unflagged values in a terminal. |
 | `create addon` | Scaffolds `addons/<name>` inside an existing project: package marker, `resource.toml`, one workspace package per `--realms` entry (`client,server` by default, `--shared` adds `shared`), each realm's `tsconfig.json` and type packages. `--browser=<html|react|vue|svelte>` adds the browser realm in that flavor. Ensures the workspace globs, appends the addon to `addons.local` when no glob resolves it, and installs. Asks for unflagged values in a terminal. |
 | `build` | Resolves the project, builds local addons with esbuild, materializes every addon into `resourcesDir`, compiles `final_redscripts`, rewrites `server.toml` and writes `<workDir>/.addons.json`. |
 | `check` | Validates without writing: every addon against the contract, and `server.toml`'s `resources` array against the order a build would write. Never resolves or downloads a compiler. |
-| `add` | Installs one addon from `@scope/pkg[@range]`, `gh:owner/repo[@tag]`, `gl:group/repo[@tag]`, an `https://` archive URL or a local path; validates it and registers it in `addons.order`. A failed validation rolls the install back. |
+| `add` | Installs one addon from `@scope/pkg[@range]`, `gh:owner/repo[@tag]`, `gl:group/repo[@tag]`, an `http(s)://` archive URL or a local path; validates it and registers it in `addons.order`. A failed validation rolls the install back. |
 | `remove` | Removes an npm dependency, a lock entry, or a local addon registered in `addons.local` (deleting its directory once no remaining glob matches it), and its `addons.order` entry. Accepts a resource name or an npm package name. |
 | `list` | One row per installed addon: name, version, source, order position. |
 | `install` | Runs the package manager's install and restores every release addon recorded in `cybermp.lock.json` (verifying its sha256). |
@@ -258,9 +246,14 @@ a Vite package with `base: './'` — CEF loads the page from the resource
 directory, not a web root — a `build`, `dev` and `preview` script, a
 `typecheck` script, and a `src/global.d.ts` declaring `mp` from the pinned
 browser type package. `init --browser=<flavor>` picks one, `init --no-browser`
-leaves the realm out and removes any `addons/gamemode/browser` left from a
-previous scaffold, and `build --no-browser` skips the CEF build while still
+omits the realm, and `build --no-browser` skips the CEF build while still
 bundling the scripts.
+
+When refreshing a project with `init --force`, scaffold files are overwritten.
+An omitted browser option keeps the existing recognized choice. Switching
+flavors or passing `--no-browser` removes only the previous flavor’s scaffold
+files; custom files outside those paths are kept, including files under
+`addons/gamemode/browser`.
 
 The root scripts are:
 
@@ -271,7 +264,7 @@ The root scripts are:
 | `build` | `cybermp build` |
 | `check` | `cybermp check` |
 | `download` | `cybermp download` |
-| `lint` | `biome check .` |
+| `lint` | `biome check .` (omitted with `--no-lint`) |
 | `typecheck` | the manager's recursive form: `pnpm -r --if-present run typecheck`, `npm run typecheck --workspaces --if-present`, `bun run --filter '*' typecheck`, or yarn's workspace form |
 
 The script names are identical under every package manager; only the
@@ -340,9 +333,10 @@ a published addon must already contain its built scripts, its browser page and
 every file `resource.toml` references. `cybermp pack` performs that translation:
 
 ```bash
-pnpm exec cybermp pack hud              # -> .cybermp/pack/hud
-npm publish .cybermp/pack/hud           # or: pnpm publish <dir>
+pnpm exec cybermp pack hud
 ```
+
+The command prepares `.cybermp/pack/hud` locally; it does not publish.
 
 The package is assembled in a unique staging directory beside the destination
 and moved to `<workDir>/pack/<name>` only after it passes validation:
@@ -350,7 +344,7 @@ and moved to `<workDir>/pack/<name>` only after it passes validation:
 1. `resource.toml` is copied verbatim and every `file` glob match is copied with
    its relative path (`.reds` sources and data assets included). For a source
    addon the `browser/` subtree is not copied — the build supplies it.
-2. `<pm run build>`-equivalent local build: `client.js` and `server.js` are
+2. The local addon build runs: `client.js` and `server.js` are
    bundled with esbuild and the browser page is built or copied, exactly as
    `cybermp build` does it.
 3. A distribution `package.json` is written: the addon root's name, version and
@@ -362,16 +356,19 @@ and moved to `<workDir>/pack/<name>` only after it passes validation:
    regular file (including `browser/**` output) is an error. The tree then runs
    the same prebuilt pass an installing project uses. A failure removes staging
    and leaves the previous output untouched.
-5. `--tarball` produces the archive before the swap and verifies it: npm's own
-   dry-run file list must match the distribution `files`, and the real archive's
-   members are listed (never extracted) for every package manager. A file npm
+5. `--tarball` produces the archive before the swap. With npm, the dry-run
+   file list must match the expected package contents (the distribution
+   `files` plus `package.json`). Both the older array and npm 12 object output
+   formats are accepted. For every package manager, the real archive contents
+   are checked by listing members without extracting them. A file npm
    always ignores, such as `.npmrc`, therefore fails the pack instead of
    producing a package that claims to be complete.
 
 A packed directory carries a dedicated `.cybermp-pack.json` marker
 (`format`, `addon`, `version`). `--out` replaces only a directory with a valid
-marker for the same addon; an unmarked directory, the project root, the source
-addon, its realm directories and its parents are refused. The previous output
+marker for the same addon. Unmarked directories and symlink destinations are
+refused, as are the project root, the source addon, its realm directories and
+its parents, including paths that resolve to them through symlinks. The previous output
 is renamed aside, restored if the swap fails, and removed only after the new
 package is in place — no destination is ever deleted recursively.
 
@@ -380,7 +377,8 @@ and nothing else in the project: `resources/`, `server.toml`,
 `cybermp.lock.json` and the build record stay untouched. The one exception is
 the browser build: like `cybermp build` it runs the addon's own browser command
 in `addons/<name>/browser` and leaves that command's `dist` directory there
-(`--dry-run` runs the build too, so it writes the same file).
+(`--dry-run` runs the build too). If `--dry-run` and `--tarball` are both
+passed, no archive is created.
 
 | Flag | Effect |
 | --- | --- |
@@ -400,26 +398,10 @@ like any npm package and resolved by `cybermp add <package>` on the other side.
 release archives and local paths. npm addons are never recorded here — their
 lockfile is the package manager's.
 
-```json
-{
-  "version": 1,
-  "addons": {
-    "hud": {
-      "source": "release",
-      "resolved": "1.2.0",
-      "integrity": "sha256-…",
-      "url": "https://github.com/acme/cybermp-hud/releases/download/v1.2.0/cybermp-hud.zip",
-      "tag": "v1.2.0",
-      "pinned": true
-    },
-    "economy": {
-      "source": "path",
-      "resolved": "0.3.0",
-      "path": "addons/economy"
-    }
-  }
-}
-```
+The `version: 1` format stores entries in `addons`. Release entries record
+`source: "release"`, `resolved`, `integrity`, `url`, and, when applicable,
+`tag` and `pinned`. Local entries record `source: "path"`, `resolved`, and
+`path`, with `integrity` when available.
 
 Entries are keyed by **resource name**, serialized deterministically (sorted
 keys, two-space indent), and verified on `install` and `build`: a release whose
@@ -498,13 +480,15 @@ materialization, the lock file and the redscripts helpers are exported too.
 ## Development
 
 ```bash
-pnpm --dir packages/resource-builder build   # tsdown → dist/ (the CLI tests run dist/cli.js)
-pnpm --dir packages/resource-builder test    # vitest
+pnpm --dir packages/resource-builder build
+pnpm --dir packages/resource-builder test
 ```
 
 `prepublishOnly` runs exactly those two steps, building first because the CLI
-suite spawns the published `dist/cli.js`.
+suite spawns `dist/cli.js`. The repository’s [release script](../../scripts/release.mjs)
+keeps both workspace packages on the same version, builds before running the
+tests, and publishes the addon package before the builder.
 
 ## License
 
-MIT
+[MIT](./LICENSE)

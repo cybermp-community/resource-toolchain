@@ -1,21 +1,26 @@
-# @cybermp-community/addon
+<h1 align="center">@cybermp-community/addon</h1>
 
-The addon contract for CyberMP: the `resource.toml` types, the `cybermp`
-package marker, the validator the whole toolchain shares, and the
-`cybermp-addon` CLI an addon author runs before publishing.
+<p align="center">The CyberMP addon contract, shared validator, and <code>cybermp-addon</code> CLI for checking a package before publishing.</p>
 
-## Install
+<p align="center"><a href="./README.md">English</a> | <a href="./README.ru.md">Русский</a></p>
+
+## Quick start
+
+The package requires Node.js `>=22.0.0`. To try the CLI from a checkout, run these commands from the repository root:
 
 ```bash
-pnpm add -D @cybermp-community/addon
+pnpm install --frozen-lockfile
+pnpm --dir packages/addon build
+node packages/addon/dist/cli.js check packages/addon/tests/fixtures/addon-ok
 ```
+
+The example reports `0 errors, 0 warnings`. Once the package is available in your project, run `cybermp-addon check . --pack` against your built addon to check what would ship.
 
 ## The contract
 
-An addon is an npm package that ships a `resource.toml` at its root and
-declares in its `package.json` which resource it materializes as. There is no
-separate registry: npm carries the bytes and the version, and the `cybermp`
-marker carries the name and the load order.
+A distributable addon is a package with `resource.toml` at its root. Its
+`package.json` identifies the resource and its load-order dependencies under
+`cybermp`.
 
 ### `package.json`
 
@@ -31,11 +36,11 @@ marker carries the name and the load order.
 }
 ```
 
-| Field | Required | Contract |
+| Field | Purpose | Contract |
 |---|---|---|
-| `name` | yes | npm package name. It is not the resource name — that is `cybermp.resource`. |
-| `version` | yes | npm version. The toolchain reads it from here, never from a release tag. |
-| `files` | yes | What the tarball ships. Every path `resource.toml` references must end up in the tarball; `cybermp-addon check --pack` reports the ones that do not (`pack.missing-file`). |
+| `name` | npm metadata | Package name, distinct from `cybermp.resource`. If absent, the reader falls back to the resource name. |
+| `version` | npm metadata | Package version, not taken from a release tag. If absent, the reader falls back to `0.0.0`. |
+| `files` | npm allowlist | Controls what the tarball ships. Every local file `resource.toml` references must end up in the tarball; `cybermp-addon check --pack` reports missing files (`pack.missing-file`). |
 | `cybermp.resource` | yes | Resource name: `[a-z0-9][a-z0-9_-]*`, and not one of the names the toolchain owns (`final_redscripts`, `hotreload`, `core`, `mp`, `resources`). |
 | `cybermp.requires` | no | Resource names (not npm names) this addon must load after. Ordering only: it cannot express versions, duplicates are rejected, and reserved names cannot be required. |
 | `cybermp.build` | no | Build settings for a local addon: `client` / `server` / `browser` bundles and `define`. Ignored for installed addons. `false` marks the addon as prebuilt, so its files are copied as-is. |
@@ -49,30 +54,25 @@ the package root and must stay inside it — no absolute paths, no `..`.
 |---|---|---|
 | `client_script` | string \| string[] | Script the game client loads, in order. Must exist and be a file inside the package. |
 | `server_script` | string \| string[] | Script the CyberMP server loads, in order. Must exist and be a file inside the package. |
-| `shared_script` | string \| string[] | Script loaded on both sides. Part of the official schema even though the guide omits it. Only a prebuilt addon (`cybermp.build: false`, or an installed one) may declare it: a source addon's build produces `client.js` and `server.js` only, so it is rejected with `build.shared-unsupported`. |
-| `cef_url` | string | The CEF page: either a page inside the package (checked as a file and copied), or an absolute `http(s)://` URL (not checked, not copied; the server serves it, and watch mode can point it at a dev server). |
-| `file` | string \| string[] | Glob(s) of everything else the addon ships — assets, `.lua`, `.reds`, `.archive`. Every pattern must match at least one file and may not leave the package. |
+| `shared_script` | string \| string[] | Script loaded on both sides. The builder rejects it in source addons with `build.shared-unsupported`: it only bundles `client.js` and `server.js`. A prebuilt addon can declare it. |
+| `cef_url` | string | The CEF page: either a page inside the package (checked as a file and copied), or an absolute `http(s)://` URL (not checked or copied). |
+| `file` | string \| string[] | Glob(s) of everything else the addon ships — assets, `.lua`, `.reds`, `.archive`. Patterns must stay inside the package. A pattern with no file matches produces a warning. |
 | `use_game_natives` | boolean | Expose the CyberMP GameNatives API to the addon. |
 | `hotreload` | boolean | Reload the resource when its files change during development. |
 | `author` | string | Metadata only. |
 | `version` | string | Metadata only; `package.json` is authoritative. |
 
 The legacy `files` key is rejected (`manifest.legacy-files`) — the field is
-`file`. That is the one top-level key the contract refuses. Every other unknown
-key is allowed on purpose: the schema (like the official CyberMP one) declares
-`additionalProperties: true`, so an addon may carry metadata a newer toolchain
-introduced and an older validator still accepts it. The legacy alias is refused
-rather than ignored because a manifest that spells the field both ways has two
-answers about what ships. Compiled `.redscript` / `.redscripts` caches are
-rejected too: they are rebuilt from source on install.
+`file`. That is the one top-level key the contract refuses. Other unknown keys are allowed (`additionalProperties: true`). Compiled
+`.redscript` / `.redscripts` caches are rejected; ship source files instead.
 
 ## `cybermp-addon`
 
-The CLI validates an addon directory and nothing else; the builder runs the
-same validator when it adds or builds an addon, so a clean `check` is exactly
-what the build expects.
+The CLI checks an addon directory as a prebuilt package. Script paths must
+already exist, so run it after building a source addon. The builder also uses
+the validator and selects source mode when checking an unbuilt source addon.
 
-### `cybermp-addon check [dir]`
+### `cybermp-addon check [dir] [--pack]`
 
 Validates the addon in `dir` (default: the current directory) and reports
 everything that is wrong in one pass:
@@ -99,8 +99,9 @@ up directories alongside files is fine — directories are containers, not
 shipped files. A glob that matches only directories, or nothing at all,
 produces one warning (never one per directory), and `node_modules` matches are
 ignored as installation state. With `--pack` it also compares the manifest
-against the file list `npm pack` reports — the check that catches a file the
-manifest references but `files` forgets to ship.
+against `npm pack --dry-run --json --ignore-scripts`. It supports both the
+array report from older npm releases and the package-keyed object from npm 12.
+This check creates no archive and does not publish anything.
 
 | Exit code | Meaning |
 |---|---|
@@ -111,12 +112,7 @@ manifest references but `files` forgets to ship.
 ### `cybermp-addon schema`
 
 Prints the absolute path of the JSON Schema for `resource.toml`
-(`schema/resource-manifest.json`, written first if the copy is missing):
-
-```console
-$ cybermp-addon schema
-/opt/homebrew/lib/node_modules/@cybermp-community/addon/schema/resource-manifest.json
-```
+(`schema/resource-manifest.json`, written first if the copy is missing).
 
 Point Taplo (or any TOML editor that understands JSON Schema) at it to get
 completion and diagnostics inside `resource.toml`. The schema mirrors the
@@ -125,8 +121,8 @@ string or an array of strings — and has no `files` key.
 
 ### Before publishing
 
-`check` belongs in `prepublishOnly` of an **addon** package, so a broken addon
-never reaches the registry:
+To make npm stop publishing when validation fails, add this hook to your
+prebuilt **addon** package:
 
 ```json
 {
@@ -150,8 +146,8 @@ for (const issue of issues) console.log(issue.level, issue.code, issue.path, iss
 ```
 
 `validateAddon` never throws for a bad addon — every failure is an issue with a
-stable `code` (`package.*`, `manifest.*`, `path.*`, `file.*`,
-`redscripts.cache-present`, `pack.*`). `ok` is true when no issue is at error
+stable `code` (for example `package.*`, `manifest.*`, `path.*`, `file.*`,
+`addon.empty`, `build.*`, `redscripts.cache-present`, `pack.*`). `ok` is true when no issue is at error
 level.
 
 The package also exports the pieces it is built from: `readAddonPackage`,
@@ -161,8 +157,8 @@ constants, and the related types.
 ## Development
 
 ```bash
-pnpm --dir packages/addon build   # tsdown → dist/ (the CLI tests run dist/cli.js)
-pnpm --dir packages/addon test    # vitest
+pnpm --dir packages/addon build
+pnpm --dir packages/addon test
 ```
 
 `prepublishOnly` runs exactly those two steps: building first, because
@@ -170,4 +166,4 @@ pnpm --dir packages/addon test    # vitest
 
 ## License
 
-MIT
+[MIT](./LICENSE)
