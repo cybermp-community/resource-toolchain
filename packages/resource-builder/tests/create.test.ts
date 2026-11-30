@@ -180,6 +180,43 @@ it('scaffolds realm packages with isolated manifests', async () => {
   }
 });
 
+it('scaffolds the shipped-types pipeline with the shared realm', async () => {
+  const root = project('ship-types');
+  const dir = await createAddon({ name: 'hud', dir: root, shipTypes: true, install: false });
+
+  // `shared` is implied by the pipeline even though `--realms` did not name it.
+  expect(existsSync(join(dir, 'shared/src/index.ts'))).toBe(true);
+  const shared = readJson(join(dir, 'shared/package.json'));
+  expect((shared['scripts'] as Record<string, string>)['types:emit']).toBe(
+    'tsc -p tsconfig.build.json',
+  );
+
+  const build = readJson(join(dir, 'shared/tsconfig.build.json'));
+  expect(build['extends']).toBe('./tsconfig.json');
+  expect(build['compilerOptions']).toEqual({
+    noEmit: false,
+    declaration: true,
+    emitDeclarationOnly: true,
+    rootDir: './src',
+    outDir: '../types/generated',
+  });
+
+  const entry = readFileSync(join(dir, 'types/index.d.ts'), 'utf8');
+  expect(entry).toContain("export * from './generated/index.js';");
+});
+
+it('emits the shipped types through the package manager', async () => {
+  const root = project('ship-types-emit', 'night-city', 'pnpm');
+  await createAddon({ name: 'hud', dir: root, shipTypes: true });
+
+  expect(packageManagerCalls()).toEqual(
+    expect.arrayContaining([expect.stringContaining('night-city-hud-shared')]),
+  );
+  const emit = packageManagerCalls().find((line) => line.includes('types:emit'));
+  expect(emit).toBeDefined();
+  expect(emit).toContain('--filter');
+});
+
 it('pins versions from types.json, per realm', async () => {
   const root = project('pins');
   const dir = await createAddon({ name: 'hud', dir: root, install: false });

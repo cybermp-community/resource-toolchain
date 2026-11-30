@@ -182,8 +182,8 @@ command also accepts `--yes` (accept defaults, never prompt), `--no-input`
 
 | Command | What it does |
 | --- | --- |
-| `init` | Renders a project template (default `project-default`) into an empty directory, pins the type packages, runs `<pm> install` and prints the next steps. `--force` allows a non-empty directory and refreshes scaffold files; browser page files are replaced only when the scaffold can prove they are unchanged (see [The project template](#the-project-template)); `--no-lint` leaves biome out; `--no-install` skips the install; `--browser=<flavor>` picks the example addon's browser page (`html` by default, or the existing flavor on a refresh) and `--no-browser` leaves the realm out. Asks for unflagged values in a terminal. |
-| `create addon` | Scaffolds `addons/<name>` inside an existing project: package marker, `resource.toml`, one workspace package per `--realms` entry (`client,server` by default, `--shared` adds `shared`), each realm's `tsconfig.json` and type packages. `--browser=<html|react|vue|svelte>` adds the browser realm in that flavor. Ensures the workspace globs, appends the addon to `addons.local` when no glob resolves it, and installs. Asks for unflagged values in a terminal. |
+| `init` | Renders a project template (default `project-default`) into an empty directory, pins the type packages, runs `<pm> install` and prints the next steps. `--force` allows a non-empty directory and refreshes scaffold files; browser page files are replaced only when the scaffold can prove they are unchanged (see [The project template](#the-project-template)); `--no-lint` leaves biome out; `--no-install` skips the install; `--browser=<flavor>` picks the example addon's browser page (`html` by default, or the existing flavor on a refresh) and `--no-browser` leaves the realm out; `--ship-types` adds the shipped-types pipeline to the example addon (see [Shipping types](#shipping-types)). Asks for unflagged values in a terminal. |
+| `create addon` | Scaffolds `addons/<name>` inside an existing project: package marker, `resource.toml`, one workspace package per `--realms` entry (`client,server` by default, `--shared` adds `shared`), each realm's `tsconfig.json` and type packages. `--browser=<html|react|vue|svelte>` adds the browser realm in that flavor; `--ship-types` adds the shipped-types pipeline (see [Shipping types](#shipping-types)) and implies `shared`. Ensures the workspace globs, appends the addon to `addons.local` when no glob resolves it, and installs. Asks for unflagged values in a terminal. |
 | `build` | Resolves the project, builds local addons with esbuild, materializes every addon into `resourcesDir`, compiles `final_redscripts`, rewrites `server.toml` and writes `<workDir>/.addons.json`. |
 | `check` | Validates without writing: every addon against the contract, and `server.toml`'s `resources` array against the order a build would write. Never resolves or downloads a compiler. |
 | `add` | Installs one addon from `@scope/pkg[@range]`, `gh:owner/repo[@tag]`, `gl:group/repo[@tag]`, an `http(s)://` archive URL or a local path; validates it and registers it in `addons.order`. A failed validation rolls the install back. |
@@ -452,6 +452,15 @@ inputs into `outDir`, so a re-export of one leaves a module the package does not
 contain. And do not import engine types (`@cybermp/*-types`) from those files:
 the official and community type sets are different packages, so a declaration
 that imports one cannot compile in a project pinned to the other.
+
+The scaffolding commands write that pipeline for you. `init` and `create addon`
+ask `Generate consumer types from the shared realm?` in a terminal; `--ship-types`
+answers it without a prompt, and `--yes` or `--no-input` take the default, which
+is no. A yes writes the entry and the build tsconfig, adds `types:emit` to the
+shared realm, and runs it once the install has put `tsc` in place. A scaffold
+whose install was skipped prints the command instead, so the first
+`<pm> ... types:emit` is always one copy away. A failed emit is reported and the
+scaffold stays written.
 
 A packed directory carries a dedicated `.cybermp-pack.json` marker. Format 3
 records `format`, `addon`, `version`, `out` and `files`: `out` is the real

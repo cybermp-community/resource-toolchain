@@ -256,6 +256,28 @@ it('wires --types through init and create addon', () => {
   expect(hudPackage.devDependencies['@cybermp/server-types']).toBeDefined();
 });
 
+it('wires --ship-types through init and create addon', () => {
+  // Parsed, allowed per command, and carried into the answers: a flag declared
+  // in one place and not the other is a silent exit 2 on a real run.
+  const target = realpathSync(mkdtempSync(join(tmpdir(), 'cybermp-cli-ship-')));
+  created.push(target);
+
+  const app = run(['init', 'app', '--ship-types', '--no-install'], target);
+  expect(app.status).toBe(0);
+  expect(existsSync(join(target, 'app/addons/gamemode/types/index.d.ts'))).toBe(true);
+  // Without the install the emit cannot run, so the next steps carry it.
+  expect(app.stdout).toContain('types:emit');
+
+  const addon = run(
+    ['create', 'addon', 'hud', 'app', '--ship-types', '--no-install'],
+    target,
+  );
+  expect(addon.status).toBe(0);
+  expect(existsSync(join(target, 'app/addons/hud/types/index.d.ts'))).toBe(true);
+  expect(existsSync(join(target, 'app/addons/hud/shared/tsconfig.build.json'))).toBe(true);
+  expect(addon.stderr).toContain('types:emit');
+});
+
 it('wires --browser and --no-browser through init', () => {
   const target = realpathSync(mkdtempSync(join(tmpdir(), 'cybermp-cli-init-browser-')));
   created.push(target);

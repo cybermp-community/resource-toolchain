@@ -92,8 +92,39 @@ it('creates addon answers by asking only for missing values', async () => {
     'checkbox:realms',
     'select:browser-flavor',
     'select:types',
+    'confirm:ship-types',
     'confirm:install',
   ]);
+});
+
+it('asks whether to ship generated types and takes the answer', async () => {
+  const prompter = fakePrompter({
+    input: ['hud'],
+    checkbox: [['client', 'server']],
+    confirm: [true],
+  });
+
+  const answers = await resolveCreateAnswers(
+    { dir: scratch('create-ship'), interactive: true },
+    prompter,
+  );
+
+  expect(answers.shipTypes).toBe(true);
+  // The answer never rewrites the realm selection: `shared` is added by the
+  // scaffold, which is where the pipeline is written.
+  expect(answers.realms).toEqual(['client', 'server']);
+});
+
+it('does not ask about shipped types when the flag answered', async () => {
+  const prompter = fakePrompter({ input: ['hud'], checkbox: [['client', 'server']] });
+
+  const answers = await resolveCreateAnswers(
+    { name: 'hud', shared: true, types: 'official', install: false, shipTypes: true, interactive: true },
+    prompter,
+  );
+
+  expect(prompter.calls).not.toContain('confirm:ship-types');
+  expect(answers.shipTypes).toBe(true);
 });
 
 it('never asks for a value a flag or positional already supplied', async () => {
@@ -107,6 +138,7 @@ it('never asks for a value a flag or positional already supplied', async () => {
       realms: ['shared'],
       browser: 'vue',
       types: 'community',
+      shipTypes: false,
       install: false,
       interactive: true,
     },
@@ -187,6 +219,7 @@ it('derives the init project name from a sanitized directory basename', async ()
     'input:name',
     'select:pm',
     'select:types',
+    'confirm:ship-types',
     'confirm:lint',
     'confirm:browser',
     'select:browser-flavor',
@@ -211,6 +244,7 @@ it('asks init nothing that a flag already answered', async () => {
       name: 'night-city',
       pm: 'npm',
       types: 'community',
+      shipTypes: false,
       lint: false,
       browser: false,
       install: false,
@@ -237,7 +271,7 @@ it('asks before overwriting a non-empty directory', async () => {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'package.json'), '{}\n');
 
-  const prompter = fakePrompter({ confirm: [true, true, true, true] });
+  const prompter = fakePrompter({ confirm: [true, true, true, true, true] });
   const answers = await resolveInitAnswers({ dir, interactive: true }, prompter);
 
   expect(prompter.calls).toContain('confirm:overwrite');
@@ -249,7 +283,7 @@ it('leaves a non-empty directory untouched when the overwrite is declined', asyn
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'package.json'), '{}\n');
 
-  const prompter = fakePrompter({ confirm: [true, true, true, false] });
+  const prompter = fakePrompter({ confirm: [true, true, true, true, false] });
   const answers = await resolveInitAnswers({ dir, interactive: true }, prompter);
 
   expect(answers.force).toBe(false);
@@ -258,7 +292,7 @@ it('leaves a non-empty directory untouched when the overwrite is declined', asyn
 it('does not ask for a browser flavor when the browser realm is declined', async () => {
   const dir = scratch('init-no-browser');
   // lint: true, browser: false, install: true — the flavor is never reached.
-  const prompter = fakePrompter({ confirm: [true, false] });
+  const prompter = fakePrompter({ confirm: [true, true, false] });
 
   const answers = await resolveInitAnswers({ dir, interactive: true }, prompter);
 

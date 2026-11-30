@@ -98,6 +98,36 @@ it('creates the default project skeleton', async () => {
   }
 });
 
+it('scaffolds the shipped-types pipeline into the template addon', async () => {
+  const dir = target('ship-types');
+  await initProject({ dir, install: false, shipTypes: true });
+
+  const addon = join(dir, 'addons', 'gamemode');
+  const entry = readFileSync(join(addon, 'types/index.d.ts'), 'utf8');
+  expect(entry).toContain("export * from './generated/index.js';");
+
+  const shared = readJson(join(addon, 'shared/package.json'));
+  expect((shared['scripts'] as Record<string, string>)['types:emit']).toBe(
+    'tsc -p tsconfig.build.json',
+  );
+  expect(readJson(join(addon, 'shared/tsconfig.build.json'))['compilerOptions']).toMatchObject({
+    emitDeclarationOnly: true,
+    rootDir: './src',
+    outDir: '../types/generated',
+  });
+});
+
+it('emits the shipped types through the package manager', async () => {
+  const dir = target('ship-types-emit');
+  await initProject({ dir, shipTypes: true });
+
+  const sharedName = readJson(join(dir, 'addons', 'gamemode', 'shared', 'package.json'))['name'];
+  const emit = packageManagerCalls().find((line) => line.includes('types:emit'));
+  expect(emit).toBeDefined();
+  expect(emit).toContain(String(sharedName));
+  expect(emit).toContain('--filter');
+});
+
 it('substitutes the project name', async () => {
   const dir = target('cybermp-project');
   await initProject({ dir, install: false });
