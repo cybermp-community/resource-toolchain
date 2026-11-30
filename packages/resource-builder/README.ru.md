@@ -310,7 +310,7 @@ export * from './generated/index.js';
 
 ## Типы
 
-`init` и `create addon` выбирают версии пакетов типов из `templates/types.json`. Проверка `scripts/types-smoke.mjs` создаёт минимальный аддон для каждой среды, устанавливает указанный пакет и запускает `tsc --noEmit`. По умолчанию используются официальные пакеты `@cybermp/*`. `--types=community` выбирает пакеты сообщества. Если пакет среды помечен как `blocked`, команда выдаёт `types.blocked` без подмены пакета. В текущей таблице это `client`: `@cybermp-community/client-types` 2.6.1 содержит исходники `.ts`, где `dist/precomputed/voice-chat.ts` вызывает `TS2578`, а `skipLibCheck` эту ошибку не скрывает. `--types=none` не добавляет пакет типов и объявляет `mp` как `unknown`.
+`init` и `create addon` выбирают версии пакетов типов из `templates/types.json`. Проверка `scripts/types-smoke.mjs` создаёт минимальный аддон для каждой среды, устанавливает указанный пакет и запускает `tsc --noEmit`. По умолчанию используются официальные пакеты `@cybermp/*`. `--types=community` выбирает пакеты сообщества. Если пакет среды помечен как `blocked`, команда выдаёт `types.blocked` без подмены пакета. `--types=none` не добавляет пакет типов и объявляет `mp` как `unknown`.
 
 ## Переменные окружения
 

@@ -541,11 +541,9 @@ this repository) verifies: it builds the smallest addon per realm, installs the
 pinned package and runs `tsc --noEmit`, so a pin that does not compile fails the
 gate. The default is the official `@cybermp/*` set for every realm.
 `--types=community` pins the community set instead and refuses a realm the gate
-recorded as `blocked` with `types.blocked` rather than substituting — today
-`client`, because `@cybermp-community/client-types` 2.6.1 ships `.ts` sources
-that fail typecheck (`TS2578` in `dist/precomputed/voice-chat.ts`, which
-`skipLibCheck` cannot suppress). `--types=none` installs no package and leaves
-`mp` declared as `unknown`.
+recorded as `blocked` with `types.blocked` rather than substituting another
+package. `--types=none` installs no package and leaves `mp` declared as
+`unknown`.
 
 ## Environment variables
 

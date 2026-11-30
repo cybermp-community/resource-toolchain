@@ -239,11 +239,24 @@ it('wires --types through init and create addon', () => {
   expect(theOfficial.devDependencies['@cybermp/client-types']).toBeDefined();
   expect(theOfficial.devDependencies['@cybermp-community/client-types']).toBeUndefined();
 
-  const blocked = run(['init', 'blocked', '--types=community', '--no-install'], target);
-  expect(blocked.status).toBe(1);
-  expect(blocked.stderr).toContain('types.blocked');
-  expect(blocked.stderr).toContain('--types=official');
-  expect(existsSync(join(target, 'blocked'))).toBe(false);
+  // The community set follows the gate: a blocked realm exits 1 with the way
+  // out, an unblocked one scaffolds with the community packages.
+  const blockedTable = JSON.parse(
+    readFileSync(fileURLToPath(new URL('../templates/types.json', import.meta.url)), 'utf8'),
+  ) as { blocked?: Record<string, string> };
+  const community = run(['init', 'community', '--types=community', '--no-install'], target);
+  if (blockedTable.blocked?.['client-types'] !== undefined) {
+    expect(community.status).toBe(1);
+    expect(community.stderr).toContain('types.blocked');
+    expect(community.stderr).toContain('--types=official');
+    expect(existsSync(join(target, 'community'))).toBe(false);
+  } else {
+    expect(community.status).toBe(0);
+    const client = JSON.parse(
+      readFileSync(join(target, 'community/addons/gamemode/client/package.json'), 'utf8'),
+    ) as { devDependencies: Record<string, string> };
+    expect(client.devDependencies['@cybermp-community/client-types']).toBeDefined();
+  }
 
   const addon = run(
     ['create', 'addon', 'hud', 'official', '--types=official', '--no-install'],

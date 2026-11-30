@@ -251,16 +251,26 @@ it('pins one set for every realm with --types', async () => {
     "from '@cybermp/client-types'",
   );
 
-  // The same realms on the community set are refused while client is blocked.
-  await expect(
-    createAddon({
-      name: 'hud2',
-      dir: project('types-community'),
-      realms: ['client', 'server'],
-      types: 'community',
-      install: false,
-    }),
-  ).rejects.toThrowError(/types\.blocked/);
+  // The client realm follows the gate: refused while `blocked.client-types` is
+  // set, pinned to the community package once the gate clears it.
+  const blocked = ((readJson(TYPES_JSON) as Record<string, unknown>)['blocked'] ??
+    {}) as Record<string, string>;
+  const communityAddon = createAddon({
+    name: 'hud2',
+    dir: project('types-community'),
+    realms: ['client', 'server'],
+    types: 'community',
+    install: false,
+  });
+
+  if (blocked['client-types'] !== undefined) {
+    await expect(communityAddon).rejects.toThrowError(/types\.blocked/);
+  } else {
+    const dir = await communityAddon;
+    expect(devDependencies(dir, 'client')['@cybermp-community/client-types']).toBe(
+      `^${community()['client-types']}`,
+    );
+  }
 });
 
 it('accepts --types=community for a realm the gate did not block', async () => {
