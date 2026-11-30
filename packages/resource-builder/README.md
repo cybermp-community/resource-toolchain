@@ -371,10 +371,10 @@ and moved to `<workDir>/pack/<name>` only after it passes validation:
 
 1. `resource.toml` is copied verbatim and every `file` glob match is copied with
    its relative path (`.reds` sources and data assets included). For a source
-   addon the `browser/` subtree is not copied — the build supplies it. A
-   `README.md`, `README.ru.md`, `LICENSE` or `LICENSE.md` at the addon root is
+   addon the `browser/` subtree is not copied — the build supplies it. The
+   addon's `README.md`, any `README.<locale>.md`, and `LICENSE`/`LICENSE.md` are
    copied as well when present: the registry page renders the readme and the
-   license file, and the server never reads either.
+   license file, and the server never reads them.
 2. The local addon build runs: `client.js` and `server.js` are
    bundled with esbuild and the browser page is built or copied, exactly as
    `cybermp build` does it.

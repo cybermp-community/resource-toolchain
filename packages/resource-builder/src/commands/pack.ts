@@ -136,11 +136,26 @@ const PACKAGE_JSON = 'package.json';
  * Documentation a published package carries outside the resource itself.
  *
  * The registry page renders the package README and shows the license, and neither
- * comes from `resource.toml`, so `pack` copies these files from the addon root
- * when they exist. They are ordinary package files, not addon content: the
- * server never reads them.
+ * comes from `resource.toml`, so `pack` copies them from the addon root when they
+ * exist: `README.md`, any `README.<locale>.md`, and `LICENSE`/`LICENSE.md`. They
+ * are ordinary package files, not addon content: the server never reads them.
  */
-const DOC_FILENAMES = ['README.md', 'README.ru.md', 'LICENSE', 'LICENSE.md'] as const;
+const README_PATTERN = /^README(\.[A-Za-z0-9_-]+)*\.md$/;
+const LICENSE_FILENAMES: readonly string[] = ['LICENSE', 'LICENSE.md'];
+
+/** The documentation files at the addon root, sorted, regular files only. */
+function documentationFiles(dir: string): string[] {
+  return readdirSync(dir)
+    .filter((name) => {
+      if (!README_PATTERN.test(name) && !LICENSE_FILENAMES.includes(name)) return false;
+      try {
+        return lstatSync(join(dir, name)).isFile();
+      } catch {
+        return false;
+      }
+    })
+    .sort();
+}
 
 /** Options of {@link packAddon}, mirroring the `pack` flags. */
 export interface PackOptions {
@@ -354,10 +369,8 @@ async function copyManifestAndFiles(
     }
   }
 
-  for (const name of DOC_FILENAMES) {
-    const source = join(addon.dir, name);
-    if (!existsSync(source)) continue;
-    await copyFile(source, join(staging, name));
+  for (const name of documentationFiles(addon.dir)) {
+    await copyFile(join(addon.dir, name), join(staging, name));
   }
 
   return manifest;

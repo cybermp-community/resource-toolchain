@@ -77,7 +77,10 @@ it('packs the addon README, LICENSE and license field for the registry page', as
   const report = await packAddon(root, 'docs');
   const pkg = readPackage(report.dir);
 
-  expect(report.files).toEqual(expect.arrayContaining(['README.md', 'README.ru.md', 'LICENSE']));
+  expect(report.files).toEqual(
+    expect.arrayContaining(['README.md', 'README.ru.md', 'README.de.md', 'LICENSE']),
+  );
+  expect(report.files).not.toContain('README.txt');
   expect(pkg['license']).toBe('MIT');
   expect(readFileSync(join(report.dir, 'README.md'), 'utf8')).toContain('Docs addon');
   expect(readFileSync(join(report.dir, 'LICENSE'), 'utf8')).toContain('MIT');
@@ -802,6 +805,8 @@ function writeProject(dir: string): void {
       'server/src/index.ts': "console.log('docs');\nexport {};\n",
       'README.md': '# Docs addon\n',
       'README.ru.md': '# Аддон docs\n',
+      'README.de.md': '# Docs addon (de)\n',
+      'README.txt': 'not a markdown readme\n',
       'LICENSE': 'MIT\n',
     },
   });
