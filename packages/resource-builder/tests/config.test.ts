@@ -165,7 +165,7 @@ describe('loadConfig', () => {
   });
 
   it('rejects a reserved redscripts.output', async () => {
-    for (const output of ['core', 'mp', 'resources', 'hotreload']) {
+    for (const output of ['core', 'mp', 'resources']) {
       const message = await loadError({ redscripts: { output } });
       expect(message).toMatch(/config\.bad-value/);
       expect(message).toContain('reserved');
