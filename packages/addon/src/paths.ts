@@ -170,7 +170,7 @@ function checkPattern(root: string, pattern: string): Issue[] {
 
   let matches: string[];
   try {
-    matches = globSync(toPosix(pattern), { cwd: root });
+    matches = globSync(toPosix(pattern), { cwd: root }).map(toPosix);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     return [
