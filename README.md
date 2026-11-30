@@ -78,7 +78,7 @@ The built CLIs are available as `node packages/resource-builder/dist/cli.js` and
 
 ## Addon contract
 
-- An addon root contains `package.json` with a `cybermp` marker and a `resource.toml`. `cybermp.resource` is separate from the npm package name: it matches `^[a-z0-9][a-z0-9_-]*$` and cannot be `final_redscripts`, `core`, `mp`, or `resources`. The community `hotreload` addon owns the `hotreload` name.
+- An addon root contains `package.json` with a `cybermp` marker and a `resource.toml`. `cybermp.resource` is separate from the npm package name: it matches `^[a-z0-9][a-z0-9_-]*$` and cannot be `final_redscripts`, `core`, `mp`, or `resources`.
 - `cybermp.requires` lists resource names, not package names or version constraints. It controls load order.
 - File paths in `resource.toml` must stay inside the addon; `cef_url` can also be an HTTP(S) URL. Use `file`, not `files`, in the manifest. Do not ship compiled `.redscript` or `.redscripts` caches.
 - A local source addon has a workspace package per included realm: `client`, `server`, `shared`, or `browser`. Each has its own TypeScript configuration; client and server can import the `shared` package by name. `check` and `build` reject the legacy single-package source layout (`layout.legacy`); prebuilt addons are exempt.

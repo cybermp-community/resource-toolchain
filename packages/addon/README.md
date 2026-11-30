@@ -48,7 +48,7 @@ A distributable addon is a package with `resource.toml` at its root. Its
 | `name` | npm metadata | Package name, distinct from `cybermp.resource`. If absent, the reader falls back to the resource name. |
 | `version` | npm metadata | Package version, not taken from a release tag. If absent, the reader falls back to `0.0.0`. |
 | `files` | npm allowlist | Controls what the tarball ships. Every local file `resource.toml` references must end up in the tarball; `cybermp-addon check --pack` reports missing files (`pack.missing-file`). |
-| `cybermp.resource` | yes | Resource name: `[a-z0-9][a-z0-9_-]*`, and not one of the names the toolchain owns (`final_redscripts`, `core`, `mp`, `resources`). The community `hotreload` addon owns `hotreload`. |
+| `cybermp.resource` | yes | Resource name: `[a-z0-9][a-z0-9_-]*`, and not one of the names the toolchain owns (`final_redscripts`, `core`, `mp`, `resources`). |
 | `cybermp.requires` | no | Resource names (not npm names) this addon must load after. Ordering only: it cannot express versions, duplicates are rejected, and reserved names cannot be required. |
 | `cybermp.build` | no | Build settings for a local addon: `client` / `server` / `browser` bundles and `define`. Ignored for installed addons. `false` marks the addon as prebuilt, so its files are copied as-is. |
 

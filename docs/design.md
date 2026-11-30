@@ -34,9 +34,6 @@ A resource package is recognised by a marker, not by a filename convention:
 
 - The resource name is `^[a-z0-9][a-z0-9_-]*$`. Four names are reserved because
   the toolchain owns them: `final_redscripts`, `core`, `mp`, `resources`.
-  `hotreload` is not reserved: the official community addon owns that name, and
-  the planned builtin stage, if it ships, installs that addon instead of
-  generating a rival resource.
 - `requires` is validated exactly like a resource name, including the reserved
   list and uniqueness — a dependency graph that can never resolve is rejected at
   validation time, not at order time.
