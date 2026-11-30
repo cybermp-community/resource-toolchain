@@ -27,6 +27,7 @@ import { rename } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { validateAddon } from '@cybermp-community/addon';
 import { list } from 'tar';
@@ -683,14 +684,14 @@ c({ gzip: true, file: path.join(dir, name), cwd: process.cwd() }, files);
 `,
   );
 
-  const cli = join(dirname(new URL(import.meta.url).pathname), '..', 'dist', 'cli.js');
+  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
   const result = spawnSync('node', [cli, 'pack', 'hud', '--tarball'], {
     cwd: root,
     encoding: 'utf8',
     env: { ...process.env, PATH: [bin, process.env.PATH ?? ''].join(delimiter) },
   });
 
-  expect(result.status).toBe(0);
+  expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).toMatch(
     /^packed hud into .* \(tarball .*acme-cybermp-hud-1\.1\.0\.tgz, verified for publication\)\n$/,
   );

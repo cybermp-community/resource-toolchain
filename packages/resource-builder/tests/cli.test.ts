@@ -20,7 +20,7 @@ import {
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ensureProjectRealmPackages } from './fixtures/realmLayout.js';
 import { writeFakeBinary } from './fixtures/fakeBinary.js';
@@ -322,7 +322,7 @@ describe('cybermp prompts', () => {
       'node',
       // `--no-deprecation`: `module.register` is deprecated on newer Node, and
       // its warning would otherwise be the only thing on the empty stderr.
-      ['--no-deprecation', '--import', CANCEL_LOADER, CLI, 'init', 'cancelled', '--no-install'],
+      ['--no-deprecation', '--import', pathToFileURL(CANCEL_LOADER).href, CLI, 'init', 'cancelled', '--no-install'],
       { cwd: target, encoding: 'utf8' },
     );
 
