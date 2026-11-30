@@ -73,17 +73,34 @@ it('packs a source addon into a valid prebuilt package', async () => {
   expect(validation.ok).toBe(true);
 });
 
-it('packs the addon README, LICENSE and license field for the registry page', async () => {
+it('packs the addon README, LICENSE, types and license field for the registry page', async () => {
   const report = await packAddon(root, 'docs');
   const pkg = readPackage(report.dir);
 
   expect(report.files).toEqual(
-    expect.arrayContaining(['README.md', 'README.ru.md', 'README.de.md', 'LICENSE']),
+    expect.arrayContaining(['README.md', 'README.ru.md', 'README.de.md', 'LICENSE', 'types/index.d.ts']),
   );
   expect(report.files).not.toContain('README.txt');
   expect(pkg['license']).toBe('MIT');
+  expect(pkg['types']).toBe('./types/index.d.ts');
+  expect(pkg['exports']).toEqual({
+    '.': { types: './types/index.d.ts' },
+    './package.json': './package.json',
+  });
   expect(readFileSync(join(report.dir, 'README.md'), 'utf8')).toContain('Docs addon');
   expect(readFileSync(join(report.dir, 'LICENSE'), 'utf8')).toContain('MIT');
+});
+
+it('omits the types fields when the addon ships no types', async () => {
+  const pkg = readPackage((await packAddon(root, 'hud')).dir);
+  expect(pkg['types']).toBeUndefined();
+  expect(pkg['exports']).toBeUndefined();
+});
+
+it('refuses a types directory without the index entry', async () => {
+  await expect(packAddon(root, 'types-no-entry')).rejects.toMatchObject({
+    code: 'pack.types-entry',
+  });
 });
 
 it('ships redscript sources and data assets', async () => {
@@ -808,6 +825,15 @@ function writeProject(dir: string): void {
       'README.de.md': '# Docs addon (de)\n',
       'README.txt': 'not a markdown readme\n',
       'LICENSE': 'MIT\n',
+      'types/index.d.ts': 'export interface DocsGame {\n  Hello?: () => string;\n}\n',
+    },
+  });
+
+  writeAddon(dir, 'types-no-entry', {
+    manifest: 'server_script = ["./server.js"]\n',
+    files: {
+      'server/src/index.ts': "console.log('no entry');\nexport {};\n",
+      'types/other.d.ts': 'export interface Other {}\n',
     },
   });
 

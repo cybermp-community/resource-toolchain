@@ -14,8 +14,8 @@
  * 2. the package is assembled in a unique staging directory beside the
  *    destination: the manifest, every non-`browser/` `file` glob match (`.reds`
  *    sources and data assets included), the addon's `README`/`LICENSE` files
- *    when present (they belong to the registry page, not the resource), then
- *    {@link buildLocalAddon} writes
+ *    and its `types/` directory when present (they belong to the registry page,
+ *    not the resource), then {@link buildLocalAddon} writes
  *    `client.js`, `server.js` and the built `browser/` directory into the same
  *    directory. Its `browser/` subtree is skipped when copying because the
  *    build supplies it, exactly as materialization treats a source addon;
@@ -69,7 +69,8 @@
  * entry naming pack metadata), `pack.bad-out`, `pack.out-exists`,
  * `pack.legacy-output` (format-1 output with no recorded inventory),
  * `pack.ownership` (a marked destination whose contents no longer match its
- * inventory), `pack.move`, `pack.tarball`, plus `manifest.*` from the manifest
+ * inventory), `pack.types-entry` (a `types/` directory without
+ * `types/index.d.ts`), `pack.move`, `pack.tarball`, plus `manifest.*` from the manifest
  * parser, `build.*` from the local build, the validator's own codes on a
  * rejected package, and `pm.missing` / `pm.failed` from `--tarball`.
  */
@@ -84,6 +85,7 @@ import {
 } from 'node:fs';
 import {
   copyFile,
+  cp,
   mkdir,
   mkdtemp,
   readFile,
@@ -142,6 +144,18 @@ const PACKAGE_JSON = 'package.json';
  */
 const README_PATTERN = /^README(\.[A-Za-z0-9_-]+)*\.md$/;
 const LICENSE_FILENAMES: readonly string[] = ['LICENSE', 'LICENSE.md'];
+
+/**
+ * TypeScript declarations a consumer imports by package name.
+ *
+ * The directory is the addon author's hand-written contract for what the addon
+ * exposes at runtime (REDscript classes, wrapped natives), not something the
+ * toolchain generates. `types/index.d.ts` is the entry the distribution
+ * `package.json` points at; a `types/` directory without it is refused rather
+ * than shipped as a package that silently has no types.
+ */
+const TYPES_DIR = 'types';
+const TYPES_ENTRY = 'types/index.d.ts';
 
 /** The documentation files at the addon root, sorted, regular files only. */
 function documentationFiles(dir: string): string[] {
@@ -373,6 +387,17 @@ async function copyManifestAndFiles(
     await copyFile(join(addon.dir, name), join(staging, name));
   }
 
+  const typesDir = join(addon.dir, TYPES_DIR);
+  if (existsSync(typesDir)) {
+    if (!existsSync(join(addon.dir, TYPES_ENTRY))) {
+      throw new BuilderError(
+        'pack.types-entry',
+        `addon \`${addon.name}\` has a \`${TYPES_DIR}/\` directory without \`${TYPES_ENTRY}\``,
+      );
+    }
+    await cp(typesDir, join(staging, TYPES_DIR), { recursive: true });
+  }
+
   return manifest;
 }
 
@@ -420,6 +445,15 @@ function distributionPackage(
     version: addon.version,
     ...(root.description === undefined ? {} : { description: root.description }),
     ...(root.license === undefined ? {} : { license: root.license }),
+    ...(files.includes(TYPES_ENTRY)
+      ? {
+          types: `./${TYPES_ENTRY}`,
+          exports: {
+            '.': { types: `./${TYPES_ENTRY}` },
+            './package.json': './package.json',
+          },
+        }
+      : {}),
     type: 'module',
     cybermp: marker,
     files: [...files],

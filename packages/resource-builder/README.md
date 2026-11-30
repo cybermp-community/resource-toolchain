@@ -397,6 +397,31 @@ and moved to `<workDir>/pack/<name>` only after it passes validation:
    file npm always ignores, such as `.npmrc`, therefore fails the pack instead
    of producing a package that claims to be complete.
 
+### Shipping types
+
+An addon can expose TypeScript declarations to the projects that install it. Put
+them under `types/` at the addon root, with `types/index.d.ts` as the entry, and
+`pack` copies the directory and writes `types` and `exports` into the
+distribution `package.json`. A consumer then imports the shapes by package name
+and merges them into its own global declaration:
+
+```ts
+// addons/<name>/client/src/global.d.ts
+import type { MpClient } from '@cybermp/client-types';
+import type { SomeGameTypes } from '@cybermp-community/some-addon';
+
+declare global {
+  const mp: MpClient & { game: MpClient['game'] & SomeGameTypes };
+}
+```
+
+The declarations are the author's: the toolchain does not generate them from
+`.reds` or from Codeware, because neither ships TypeScript definitions. The
+entry is required — a `types/` directory without `types/index.d.ts` fails with
+`pack.types-entry` instead of producing a package with no types. Declarations
+resolve only for an addon installed from npm; a release archive is unpacked
+outside `node_modules`.
+
 A packed directory carries a dedicated `.cybermp-pack.json` marker. Format 3
 records `format`, `addon`, `version`, `out` and `files`: `out` is the real
 destination the package was written to, and `files` holds every generated path
