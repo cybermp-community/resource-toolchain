@@ -259,6 +259,15 @@ browser type package. `init --browser=<flavor>` picks one, `init --no-browser`
 omits the realm, and `build --no-browser` skips the CEF build while still
 bundling the scripts.
 
+The example also shows the typing contract. Each realm declares its own `mp` in
+`src/global.d.ts` — `MpClient` with the game natives on the client, `MpServer`
+on the server — because one program cannot hold two declarations of the global.
+The REDscript example `assets/reds/TestReds.reds` ships no definitions, so its
+declaration is written once, by hand, in `addons/gamemode/shared/src/reds.ts`,
+and imported by the client; the shared entry re-exports it, so a project
+scaffolded with `--ship-types` publishes `TestReds` to the projects that install
+the addon.
+
 When refreshing a project with `init --force`, the project files the template
 names are overwritten and everything else stays. The generated browser package
 carries an ownership record, `addons/gamemode/browser/.cybermp-browser.json`,

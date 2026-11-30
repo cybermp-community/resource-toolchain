@@ -128,6 +128,25 @@ it('emits the shipped types through the package manager', async () => {
   expect(emit).toContain('--filter');
 });
 
+it('types both realms and the example REDscript class', async () => {
+  const dir = target('typing');
+  await initProject({ dir, install: false });
+
+  const addon = join(dir, 'addons', 'gamemode');
+  const client = readFileSync(join(addon, 'client/src/global.d.ts'), 'utf8');
+  expect(client).toContain('MpClient');
+  // The class is declared once, in the shared realm, and imported here.
+  expect(client).toContain("import type { TestReds } from '");
+  expect(readFileSync(join(addon, 'server/src/global.d.ts'), 'utf8')).toContain('MpServer');
+
+  const reds = readFileSync(join(addon, 'shared/src/reds.ts'), 'utf8');
+  expect(reds).toContain('export interface TestReds');
+  // The shared entry re-exports the shapes, which is what `types:emit` publishes.
+  expect(readFileSync(join(addon, 'shared/src/index.ts'), 'utf8')).toContain(
+    "export * from './reds.js';",
+  );
+});
+
 it('substitutes the project name', async () => {
   const dir = target('cybermp-project');
   await initProject({ dir, install: false });
