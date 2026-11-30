@@ -182,8 +182,8 @@ command also accepts `--yes` (accept defaults, never prompt), `--no-input`
 
 | Command | What it does |
 | --- | --- |
-| `init` | Renders a project template (default `project-default`) into an empty directory, pins the type packages, runs `<pm> install` and prints the next steps. `--force` allows a non-empty directory and refreshes scaffold files; browser page files are replaced only when the scaffold can prove they are unchanged (see [The project template](#the-project-template)); `--no-lint` leaves biome out; `--no-install` skips the install; `--browser=<flavor>` picks the example addon's browser page (`html` by default, or the existing flavor on a refresh) and `--no-browser` leaves the realm out. Asks for unflagged values in a terminal. |
-| `create addon` | Scaffolds `addons/<name>` inside an existing project: package marker, `resource.toml`, one workspace package per `--realms` entry (`client,server` by default, `--shared` adds `shared`), each realm's `tsconfig.json` and type packages. `--browser=<html|react|vue|svelte>` adds the browser realm in that flavor. Ensures the workspace globs, appends the addon to `addons.local` when no glob resolves it, and installs. Asks for unflagged values in a terminal. |
+| `init` | Renders a project template (default `project-default`) into an empty directory, pins the type packages, runs `<pm> install` and prints the next steps. `--force` allows a non-empty directory and refreshes scaffold files; browser page files are replaced only when the scaffold can prove they are unchanged (see [The project template](#the-project-template)); `--no-lint` leaves biome out; `--no-install` skips the install; `--browser=<flavor>` picks the example addon's browser page (`html` by default, or the existing flavor on a refresh) and `--no-browser` leaves the realm out; `--ship-types` adds the shipped-types pipeline to the example addon (see [Shipping types](#shipping-types)). Asks for unflagged values in a terminal. |
+| `create addon` | Scaffolds `addons/<name>` inside an existing project: package marker, `resource.toml`, one workspace package per `--realms` entry (`client,server` by default, `--shared` adds `shared`), each realm's `tsconfig.json` and type packages. `--browser=<html|react|vue|svelte>` adds the browser realm in that flavor; `--ship-types` adds the shipped-types pipeline (see [Shipping types](#shipping-types)) and implies `shared`. Ensures the workspace globs, appends the addon to `addons.local` when no glob resolves it, and installs. Asks for unflagged values in a terminal. |
 | `build` | Resolves the project, builds local addons with esbuild, materializes every addon into `resourcesDir`, compiles `final_redscripts`, rewrites `server.toml` and writes `<workDir>/.addons.json`. |
 | `check` | Validates without writing: every addon against the contract, and `server.toml`'s `resources` array against the order a build would write. Never resolves or downloads a compiler. |
 | `add` | Installs one addon from `@scope/pkg[@range]`, `gh:owner/repo[@tag]`, `gl:group/repo[@tag]`, an `http(s)://` archive URL or a local path; validates it and registers it in `addons.order`. A failed validation rolls the install back. |
@@ -258,6 +258,15 @@ directory, not a web root — a `build`, `dev` and `preview` script, a
 browser type package. `init --browser=<flavor>` picks one, `init --no-browser`
 omits the realm, and `build --no-browser` skips the CEF build while still
 bundling the scripts.
+
+The example also shows the typing contract. Each realm declares its own `mp` in
+`src/global.d.ts` — `MpClient` with the game natives on the client, `MpServer`
+on the server — because one program cannot hold two declarations of the global.
+The REDscript example `assets/reds/TestReds.reds` ships no definitions, so its
+declaration is written once, by hand, in `addons/gamemode/shared/src/reds.ts`,
+and imported by the client; the shared entry re-exports it, so a project
+scaffolded with `--ship-types` publishes `TestReds` to the projects that install
+the addon.
 
 When refreshing a project with `init --force`, the project files the template
 names are overwritten and everything else stays. The generated browser package
@@ -371,14 +380,18 @@ and moved to `<workDir>/pack/<name>` only after it passes validation:
 
 1. `resource.toml` is copied verbatim and every `file` glob match is copied with
    its relative path (`.reds` sources and data assets included). For a source
-   addon the `browser/` subtree is not copied — the build supplies it.
+   addon the `browser/` subtree is not copied — the build supplies it. The
+   addon's `README.md`, any `README.<locale>.md`, and `LICENSE`/`LICENSE.md` are
+   copied as well when present: the registry page renders the readme and the
+   license file, and the server never reads them.
 2. The local addon build runs: `client.js` and `server.js` are
    bundled with esbuild and the browser page is built or copied, exactly as
    `cybermp build` does it.
-3. A distribution `package.json` is written: the addon root's name, version and
-   description (omitted when absent), `type: "module"`, no `private`, no
-   `scripts` and no dependencies, the `cybermp` marker with `build: false` and
-   `requires` when the addon has any, and `files` — every produced content path.
+3. A distribution `package.json` is written: the addon root's name, version,
+   description and license (each omitted when absent), `type: "module"`, no
+   `private`, no `scripts` and no dependencies, the `cybermp` marker with
+   `build: false` and `requires` when the addon has any, and `files` — every
+   produced content path.
 4. Every manifest-referenced script, `cef_url` and `file` entry is resolved
    against the built stage, so a missing literal or a glob that matches no
    regular file (including `browser/**` output) is an error. The tree then runs
@@ -392,6 +405,71 @@ and moved to `<workDir>/pack/<name>` only after it passes validation:
    archive contents are checked by listing members without extracting them. A
    file npm always ignores, such as `.npmrc`, therefore fails the pack instead
    of producing a package that claims to be complete.
+
+### Shipping types
+
+An addon can expose TypeScript declarations to the projects that install it. Put
+them under `types/` at the addon root, with `types/index.d.ts` as the entry, and
+`pack` copies the directory and writes `types` and `exports` into the
+distribution `package.json`. A consumer then imports the shapes by package name
+and merges them into its own global declaration:
+
+```ts
+// addons/<name>/client/src/global.d.ts
+import type { MpClient } from '@cybermp/client-types';
+import type { SomeGameTypes } from '@cybermp-community/some-addon';
+
+declare global {
+  const mp: MpClient & { game: MpClient['game'] & SomeGameTypes };
+}
+```
+
+The declarations are the author's: the toolchain does not generate them from
+`.reds` or from Codeware, because neither ships TypeScript definitions. The
+entry is required — a `types/` directory without `types/index.d.ts` fails with
+`pack.types-entry` instead of producing a package with no types. Declarations
+resolve only for an addon installed from npm; a release archive is unpacked
+outside `node_modules`.
+
+Shapes that already exist as TypeScript can be generated instead of written
+twice: keep them in the `shared` realm as plain `.ts` files with only
+`export interface`/`export type` (esbuild drops them from the bundles) and emit
+declarations into `types/generated`:
+
+```json
+// shared/tsconfig.build.json
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "outDir": "../types/generated"
+  }
+}
+```
+
+```ts
+// types/index.d.ts
+export * from './generated/index.js';
+```
+
+`pnpm --filter '<shared package>' exec tsc -p tsconfig.build.json` produces the
+directory; commit it so `pack` does not need a compiler. Two rules make the
+result sound. Use `.ts`, not `.d.ts`: declaration emit does not copy `.d.ts`
+inputs into `outDir`, so a re-export of one leaves a module the package does not
+contain. And do not import engine types (`@cybermp/*-types`) from those files:
+the official and community type sets are different packages, so a declaration
+that imports one cannot compile in a project pinned to the other.
+
+The scaffolding commands write that pipeline for you. `init` and `create addon`
+ask `Generate consumer types from the shared realm?` in a terminal; `--ship-types`
+answers it without a prompt, and `--yes` or `--no-input` take the default, which
+is no. A yes writes the entry and the build tsconfig, adds `types:emit` to the
+shared realm, and runs it once the install has put `tsc` in place. A scaffold
+whose install was skipped prints the command instead, so the first
+`<pm> ... types:emit` is always one copy away. A failed emit is reported and the
+scaffold stays written.
 
 A packed directory carries a dedicated `.cybermp-pack.json` marker. Format 3
 records `format`, `addon`, `version`, `out` and `files`: `out` is the real
@@ -463,11 +541,9 @@ this repository) verifies: it builds the smallest addon per realm, installs the
 pinned package and runs `tsc --noEmit`, so a pin that does not compile fails the
 gate. The default is the official `@cybermp/*` set for every realm.
 `--types=community` pins the community set instead and refuses a realm the gate
-recorded as `blocked` with `types.blocked` rather than substituting — today
-`client`, because `@cybermp-community/client-types` 2.6.1 ships `.ts` sources
-that fail typecheck (`TS2578` in `dist/precomputed/voice-chat.ts`, which
-`skipLibCheck` cannot suppress). `--types=none` installs no package and leaves
-`mp` declared as `unknown`.
+recorded as `blocked` with `types.blocked` rather than substituting another
+package. `--types=none` installs no package and leaves `mp` declared as
+`unknown`.
 
 ## Environment variables
 

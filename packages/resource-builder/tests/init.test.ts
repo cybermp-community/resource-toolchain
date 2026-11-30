@@ -98,6 +98,55 @@ it('creates the default project skeleton', async () => {
   }
 });
 
+it('scaffolds the shipped-types pipeline into the template addon', async () => {
+  const dir = target('ship-types');
+  await initProject({ dir, install: false, shipTypes: true });
+
+  const addon = join(dir, 'addons', 'gamemode');
+  const entry = readFileSync(join(addon, 'types/index.d.ts'), 'utf8');
+  expect(entry).toContain("export * from './generated/index.js';");
+
+  const shared = readJson(join(addon, 'shared/package.json'));
+  expect((shared['scripts'] as Record<string, string>)['types:emit']).toBe(
+    'tsc -p tsconfig.build.json',
+  );
+  expect(readJson(join(addon, 'shared/tsconfig.build.json'))['compilerOptions']).toMatchObject({
+    emitDeclarationOnly: true,
+    rootDir: './src',
+    outDir: '../types/generated',
+  });
+});
+
+it('emits the shipped types through the package manager', async () => {
+  const dir = target('ship-types-emit');
+  await initProject({ dir, shipTypes: true });
+
+  const sharedName = readJson(join(dir, 'addons', 'gamemode', 'shared', 'package.json'))['name'];
+  const emit = packageManagerCalls().find((line) => line.includes('types:emit'));
+  expect(emit).toBeDefined();
+  expect(emit).toContain(String(sharedName));
+  expect(emit).toContain('--filter');
+});
+
+it('types both realms and the example REDscript class', async () => {
+  const dir = target('typing');
+  await initProject({ dir, install: false });
+
+  const addon = join(dir, 'addons', 'gamemode');
+  const client = readFileSync(join(addon, 'client/src/global.d.ts'), 'utf8');
+  expect(client).toContain('MpClient');
+  // The class is declared once, in the shared realm, and imported here.
+  expect(client).toContain("import type { TestReds } from '");
+  expect(readFileSync(join(addon, 'server/src/global.d.ts'), 'utf8')).toContain('MpServer');
+
+  const reds = readFileSync(join(addon, 'shared/src/reds.ts'), 'utf8');
+  expect(reds).toContain('export interface TestReds');
+  // The shared entry re-exports the shapes, which is what `types:emit` publishes.
+  expect(readFileSync(join(addon, 'shared/src/index.ts'), 'utf8')).toContain(
+    "export * from './reds.js';",
+  );
+});
+
 it('substitutes the project name', async () => {
   const dir = target('cybermp-project');
   await initProject({ dir, install: false });
@@ -294,15 +343,6 @@ it('pins the official set by default', async () => {
   );
 });
 
-it('refuses the community set for a realm the gate blocks', async () => {
-  const dir = target('types-community');
-
-  await expect(
-    initProject({ dir, install: false, types: 'community' }),
-  ).rejects.toThrowError(/types\.blocked.*--types=official/);
-  expect(existsSync(dir)).toBe(false);
-});
-
 it('pins one set for every realm with --types', async () => {
   const dir = target('official');
   await initProject({ dir, install: false, types: 'official' });
@@ -330,19 +370,32 @@ it('pins one set for every realm with --types', async () => {
   }
 });
 
-it('refuses --types=community for a realm the gate blocked', async () => {
-  const dir = target('blocked');
+it('follows the gate for the community set', async () => {
   const table = readJson(TYPES_JSON) as Record<string, Record<string, string>>;
-  const reason = (table['blocked'] as Record<string, string>)['client-types'] ?? '';
-  expect(reason).not.toBe('');
+  const blocked = (table['blocked'] ?? {}) as Record<string, string>;
+  const reasons = Object.entries(blocked);
 
-  await expect(initProject({ dir, install: false, types: 'community' })).rejects.toThrowError(
-    /types\.blocked/,
-  );
+  if (reasons.length === 0) {
+    // Nothing is blocked: the community set scaffolds like any other.
+    const dir = target('types-community-open');
+    await initProject({ dir, install: false, types: 'community' });
+    const community = table['community'] as Record<string, string>;
+    const client = readJson(join(dir, 'addons/gamemode/client/package.json'))[
+      'devDependencies'
+    ] as Record<string, string>;
+    expect(client['@cybermp-community/client-types']).toBe(`^${community['client-types']}`);
+    return;
+  }
+
+  const dir = target('types-community-blocked');
+  const [suffix, reason] = reasons[0] as [string, string];
+  const refusal = initProject({ dir, install: false, types: 'community' });
+  await expect(refusal).rejects.toThrowError(/types\.blocked/);
   // The message names the blocker and the way out of it.
-  await expect(initProject({ dir, install: false, types: 'community' })).rejects.toThrowError(
-    new RegExp(`client-types.*${reason}.*--types=official`),
+  await expect(refusal).rejects.toThrowError(
+    new RegExp(`types\\.blocked.*${suffix}.*--types=official`),
   );
+  await expect(refusal).rejects.toThrowError(reason.slice(0, 20));
   expect(existsSync(dir)).toBe(false);
 });
 

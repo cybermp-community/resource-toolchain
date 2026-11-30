@@ -239,11 +239,24 @@ it('wires --types through init and create addon', () => {
   expect(theOfficial.devDependencies['@cybermp/client-types']).toBeDefined();
   expect(theOfficial.devDependencies['@cybermp-community/client-types']).toBeUndefined();
 
-  const blocked = run(['init', 'blocked', '--types=community', '--no-install'], target);
-  expect(blocked.status).toBe(1);
-  expect(blocked.stderr).toContain('types.blocked');
-  expect(blocked.stderr).toContain('--types=official');
-  expect(existsSync(join(target, 'blocked'))).toBe(false);
+  // The community set follows the gate: a blocked realm exits 1 with the way
+  // out, an unblocked one scaffolds with the community packages.
+  const blockedTable = JSON.parse(
+    readFileSync(fileURLToPath(new URL('../templates/types.json', import.meta.url)), 'utf8'),
+  ) as { blocked?: Record<string, string> };
+  const community = run(['init', 'community', '--types=community', '--no-install'], target);
+  if (blockedTable.blocked?.['client-types'] !== undefined) {
+    expect(community.status).toBe(1);
+    expect(community.stderr).toContain('types.blocked');
+    expect(community.stderr).toContain('--types=official');
+    expect(existsSync(join(target, 'community'))).toBe(false);
+  } else {
+    expect(community.status).toBe(0);
+    const client = JSON.parse(
+      readFileSync(join(target, 'community/addons/gamemode/client/package.json'), 'utf8'),
+    ) as { devDependencies: Record<string, string> };
+    expect(client.devDependencies['@cybermp-community/client-types']).toBeDefined();
+  }
 
   const addon = run(
     ['create', 'addon', 'hud', 'official', '--types=official', '--no-install'],
@@ -254,6 +267,28 @@ it('wires --types through init and create addon', () => {
     readFileSync(join(target, 'official/addons/hud/server/package.json'), 'utf8'),
   ) as { devDependencies: Record<string, string> };
   expect(hudPackage.devDependencies['@cybermp/server-types']).toBeDefined();
+});
+
+it('wires --ship-types through init and create addon', () => {
+  // Parsed, allowed per command, and carried into the answers: a flag declared
+  // in one place and not the other is a silent exit 2 on a real run.
+  const target = realpathSync(mkdtempSync(join(tmpdir(), 'cybermp-cli-ship-')));
+  created.push(target);
+
+  const app = run(['init', 'app', '--ship-types', '--no-install'], target);
+  expect(app.status).toBe(0);
+  expect(existsSync(join(target, 'app/addons/gamemode/types/index.d.ts'))).toBe(true);
+  // Without the install the emit cannot run, so the next steps carry it.
+  expect(app.stdout).toContain('types:emit');
+
+  const addon = run(
+    ['create', 'addon', 'hud', 'app', '--ship-types', '--no-install'],
+    target,
+  );
+  expect(addon.status).toBe(0);
+  expect(existsSync(join(target, 'app/addons/hud/types/index.d.ts'))).toBe(true);
+  expect(existsSync(join(target, 'app/addons/hud/shared/tsconfig.build.json'))).toBe(true);
+  expect(addon.stderr).toContain('types:emit');
 });
 
 it('wires --browser and --no-browser through init', () => {

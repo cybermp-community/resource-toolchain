@@ -80,6 +80,13 @@ import {
 } from '../scaffold/browserOwnership.js';
 import { renderTemplate } from '../scaffold/render.js';
 import {
+  emitArguments,
+  emitShippedTypes,
+  SHIPPED_TYPES_ENTRY,
+  SHIPPED_TYPES_SCRIPT,
+  shippedTypesBuildTsconfig,
+} from '../scaffold/shippedTypes.js';
+import {
   packageRoot,
   resolveTypePins,
   TYPED_REALMS,
@@ -147,6 +154,12 @@ const DEFAULT_BROWSER_FLAVOR: BrowserFlavor = 'html';
 /** Where the example addon's browser package is materialized. */
 const GAMEMODE_BROWSER_DIR = 'addons/gamemode/browser';
 
+/** The template's addon, where the shipped-types pipeline lands. */
+const GAMEMODE_ADDON_DIR = 'addons/gamemode';
+
+/** Where a package keeps the declarations `pack` publishes. */
+const TYPES_DIR = 'types';
+
 /** The example addon's manifest, edited by `init` for the browser choice. */
 const GAMEMODE_MANIFEST = 'addons/gamemode/resource.toml';
 
@@ -192,6 +205,16 @@ export interface InitOptions {
   browser?: BrowserFlavor | false;
   /** Render into a non-empty directory, overwriting only the files the template names. */
   force?: boolean;
+  /**
+   * Ship generated TypeScript declarations with the template addon
+   * (`--ship-types`).
+   *
+   * The template's `shared` realm holds the shapes, a `types:emit` script in
+   * that realm writes declarations into `addons/gamemode/types/generated`, and
+   * `addons/gamemode/types/index.d.ts` re-exports them for consumers. Existing
+   * files are kept on a refresh, and the emit runs after the install.
+   */
+  shipTypes?: boolean;
 }
 
 /** What the install step did, for the CLI's next-steps output. */
@@ -209,6 +232,8 @@ export interface InitReport {
    * generated their current contents. Paths are relative to the project root.
    */
   retained: readonly string[];
+  /** Package name of the shared realm, when the shipped-types pipeline was scaffolded. */
+  sharedPackage?: string;
 }
 
 /**
@@ -258,6 +283,7 @@ export async function initProject(options: InitOptions): Promise<InitReport> {
     await renderTemplate(template, target, vars);
     await finalizeGamemodeManifest(target, browser);
     await finalizeProject(target, { packageManager, lint });
+    if (options.shipTypes === true) await addShippedTypes(target);
     await installBrowserUpdate(browserUpdate);
   } finally {
     if (browserUpdate.staging !== undefined) {
@@ -265,10 +291,19 @@ export async function initProject(options: InitOptions): Promise<InitReport> {
     }
   }
 
+  const sharedPackage = realmPackageName(name, 'gamemode', 'shared');
   if (installed) {
     await runPackageManager(target, packageManager, ['install'], {
       verbose: options.verbose,
     });
+    if (options.shipTypes === true) {
+      await emitShippedTypes({
+        root: target,
+        packageManager,
+        sharedPackage,
+        verbose: options.verbose,
+      });
+    }
   }
 
   return {
@@ -277,7 +312,64 @@ export async function initProject(options: InitOptions): Promise<InitReport> {
     packageManager,
     installed,
     retained: browserUpdate.retained,
+    ...(options.shipTypes === true ? { sharedPackage } : {}),
   };
+}
+
+/**
+ * Add the shipped-types pipeline to the template's gamemode addon.
+ *
+ * A refresh keeps what it finds: the entry and the build tsconfig are written
+ * only when absent, so an author's edits survive `init --force`, and the
+ * `types:emit` script is added next to whatever scripts the realm already has.
+ */
+async function addShippedTypes(target: string): Promise<void> {
+  const addon = join(target, GAMEMODE_ADDON_DIR);
+  const realm = join(addon, 'shared');
+  await writeIfAbsent(
+    join(realm, 'tsconfig.build.json'),
+    `${JSON.stringify(shippedTypesBuildTsconfig(), null, 2)}\n`,
+  );
+  await writeIfAbsent(join(addon, TYPES_DIR, 'index.d.ts'), SHIPPED_TYPES_ENTRY);
+  await addRealmScript(join(realm, 'package.json'), 'types:emit', SHIPPED_TYPES_SCRIPT);
+}
+
+/** Write `content` unless the file is already there. */
+async function writeIfAbsent(file: string, content: string): Promise<void> {
+  if (existsSync(file)) return;
+  await mkdir(dirname(file), { recursive: true }).catch((error: unknown) => {
+    throw new BuilderError('init.write', `cannot create \`${dirname(file)}\`: ${errorMessage(error)}`);
+  });
+  await writeFile(file, content).catch((error: unknown) => {
+    throw new BuilderError('init.write', `cannot write \`${file}\`: ${errorMessage(error)}`);
+  });
+}
+
+/** Add one script to a realm package without disturbing the others. */
+async function addRealmScript(file: string, name: string, command: string): Promise<void> {
+  let manifest: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(readText(file));
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new Error('the package.json is not an object');
+    }
+    manifest = parsed as Record<string, unknown>;
+  } catch (error) {
+    throw new BuilderError('init.write', `cannot read \`${file}\`: ${errorMessage(error)}`);
+  }
+
+  const scripts = manifest['scripts'];
+  if (typeof scripts !== 'object' || scripts === null || Array.isArray(scripts)) {
+    manifest['scripts'] = { [name]: command };
+  } else if ((scripts as Record<string, unknown>)[name] === undefined) {
+    (scripts as Record<string, unknown>)[name] = command;
+  } else {
+    return;
+  }
+
+  await writeFile(file, `${JSON.stringify(manifest, null, 2)}\n`).catch((error: unknown) => {
+    throw new BuilderError('init.write', `cannot write \`${file}\`: ${errorMessage(error)}`);
+  });
 }
 
 /**
@@ -321,6 +413,10 @@ export function initNextSteps(report: InitReport): string {
     '  cybermp build      # build the addons and rewrite server.toml',
     '  cybermp run        # start the server against this project',
   ];
+  if (report.sharedPackage !== undefined) {
+    const emit = [report.packageManager, ...emitArguments(report.packageManager, report.sharedPackage)];
+    lines.push(`  ${emit.join(' ')}   # regenerate the shipped types before packing`);
+  }
   if (report.retained.length > 0) {
     lines.push(
       '',

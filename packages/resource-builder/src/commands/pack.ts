@@ -13,7 +13,9 @@
  *    `pack.not-source` (it is already in publishable shape);
  * 2. the package is assembled in a unique staging directory beside the
  *    destination: the manifest, every non-`browser/` `file` glob match (`.reds`
- *    sources and data assets included), then {@link buildLocalAddon} writes
+ *    sources and data assets included), the addon's `README`/`LICENSE` files
+ *    and its `types/` directory when present (they belong to the registry page,
+ *    not the resource), then {@link buildLocalAddon} writes
  *    `client.js`, `server.js` and the built `browser/` directory into the same
  *    directory. Its `browser/` subtree is skipped when copying because the
  *    build supplies it, exactly as materialization treats a source addon;
@@ -67,7 +69,8 @@
  * entry naming pack metadata), `pack.bad-out`, `pack.out-exists`,
  * `pack.legacy-output` (format-1 output with no recorded inventory),
  * `pack.ownership` (a marked destination whose contents no longer match its
- * inventory), `pack.move`, `pack.tarball`, plus `manifest.*` from the manifest
+ * inventory), `pack.types-entry` (a `types/` directory without
+ * `types/index.d.ts`), `pack.move`, `pack.tarball`, plus `manifest.*` from the manifest
  * parser, `build.*` from the local build, the validator's own codes on a
  * rejected package, and `pm.missing` / `pm.failed` from `--tarball`.
  */
@@ -82,6 +85,7 @@ import {
 } from 'node:fs';
 import {
   copyFile,
+  cp,
   mkdir,
   mkdtemp,
   readFile,
@@ -129,6 +133,43 @@ const PACK_FORMAT = 3;
 
 /** `package.json` is distribution metadata, never shippable addon content. */
 const PACKAGE_JSON = 'package.json';
+
+/**
+ * Documentation a published package carries outside the resource itself.
+ *
+ * The registry page renders the package README and shows the license, and neither
+ * comes from `resource.toml`, so `pack` copies them from the addon root when they
+ * exist: `README.md`, any `README.<locale>.md`, and `LICENSE`/`LICENSE.md`. They
+ * are ordinary package files, not addon content: the server never reads them.
+ */
+const README_PATTERN = /^README(\.[A-Za-z0-9_-]+)*\.md$/;
+const LICENSE_FILENAMES: readonly string[] = ['LICENSE', 'LICENSE.md'];
+
+/**
+ * TypeScript declarations a consumer imports by package name.
+ *
+ * The directory is the addon author's hand-written contract for what the addon
+ * exposes at runtime (REDscript classes, wrapped natives), not something the
+ * toolchain generates. `types/index.d.ts` is the entry the distribution
+ * `package.json` points at; a `types/` directory without it is refused rather
+ * than shipped as a package that silently has no types.
+ */
+const TYPES_DIR = 'types';
+const TYPES_ENTRY = 'types/index.d.ts';
+
+/** The documentation files at the addon root, sorted, regular files only. */
+function documentationFiles(dir: string): string[] {
+  return readdirSync(dir)
+    .filter((name) => {
+      if (!README_PATTERN.test(name) && !LICENSE_FILENAMES.includes(name)) return false;
+      try {
+        return lstatSync(join(dir, name)).isFile();
+      } catch {
+        return false;
+      }
+    })
+    .sort();
+}
 
 /** Options of {@link packAddon}, mirroring the `pack` flags. */
 export interface PackOptions {
@@ -342,6 +383,21 @@ async function copyManifestAndFiles(
     }
   }
 
+  for (const name of documentationFiles(addon.dir)) {
+    await copyFile(join(addon.dir, name), join(staging, name));
+  }
+
+  const typesDir = join(addon.dir, TYPES_DIR);
+  if (existsSync(typesDir)) {
+    if (!existsSync(join(addon.dir, TYPES_ENTRY))) {
+      throw new BuilderError(
+        'pack.types-entry',
+        `addon \`${addon.name}\` has a \`${TYPES_DIR}/\` directory without \`${TYPES_ENTRY}\``,
+      );
+    }
+    await cp(typesDir, join(staging, TYPES_DIR), { recursive: true });
+  }
+
   return manifest;
 }
 
@@ -388,6 +444,16 @@ function distributionPackage(
     name: overrideName ?? root.name,
     version: addon.version,
     ...(root.description === undefined ? {} : { description: root.description }),
+    ...(root.license === undefined ? {} : { license: root.license }),
+    ...(files.includes(TYPES_ENTRY)
+      ? {
+          types: `./${TYPES_ENTRY}`,
+          exports: {
+            '.': { types: `./${TYPES_ENTRY}` },
+            './package.json': './package.json',
+          },
+        }
+      : {}),
     type: 'module',
     cybermp: marker,
     files: [...files],
@@ -400,6 +466,8 @@ interface RootManifest {
   name: string;
   /** The declared `description`, when it is a non-empty string. */
   description?: string;
+  /** The declared `license`, when it is a non-empty string. */
+  license?: string;
 }
 
 /**
@@ -434,11 +502,13 @@ function readRootManifest(addon: ResolvedAddon): RootManifest {
   const manifest = isRecord(parsed) ? parsed : {};
   const name = manifest['name'];
   const description = manifest['description'];
+  const license = manifest['license'];
   return {
     name: typeof name === 'string' && name.trim() !== '' ? name : addon.name,
     ...(typeof description === 'string' && description.trim() !== ''
       ? { description }
       : {}),
+    ...(typeof license === 'string' && license.trim() !== '' ? { license } : {}),
   };
 }
 

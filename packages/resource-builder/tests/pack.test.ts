@@ -73,6 +73,43 @@ it('packs a source addon into a valid prebuilt package', async () => {
   expect(validation.ok).toBe(true);
 });
 
+it('packs the addon README, LICENSE, types and license field for the registry page', async () => {
+  const report = await packAddon(root, 'docs');
+  const pkg = readPackage(report.dir);
+
+  expect(report.files).toEqual(
+    expect.arrayContaining([
+      'README.md',
+      'README.ru.md',
+      'README.de.md',
+      'LICENSE',
+      'types/index.d.ts',
+      'types/generated/protocol.d.ts',
+    ]),
+  );
+  expect(report.files).not.toContain('README.txt');
+  expect(pkg['license']).toBe('MIT');
+  expect(pkg['types']).toBe('./types/index.d.ts');
+  expect(pkg['exports']).toEqual({
+    '.': { types: './types/index.d.ts' },
+    './package.json': './package.json',
+  });
+  expect(readFileSync(join(report.dir, 'README.md'), 'utf8')).toContain('Docs addon');
+  expect(readFileSync(join(report.dir, 'LICENSE'), 'utf8')).toContain('MIT');
+});
+
+it('omits the types fields when the addon ships no types', async () => {
+  const pkg = readPackage((await packAddon(root, 'hud')).dir);
+  expect(pkg['types']).toBeUndefined();
+  expect(pkg['exports']).toBeUndefined();
+});
+
+it('refuses a types directory without the index entry', async () => {
+  await expect(packAddon(root, 'types-no-entry')).rejects.toMatchObject({
+    code: 'pack.types-entry',
+  });
+});
+
 it('ships redscript sources and data assets', async () => {
   const report = await packAddon(root, 'hud');
   const pkg = readPackage(report.dir);
@@ -784,6 +821,30 @@ function writeProject(dir: string): void {
     manifest: 'client_script = ["./client.js"]\n',
   });
 
+  writeAddon(dir, 'docs', {
+    description: 'Addon that documents itself.',
+    license: 'MIT',
+    manifest: 'server_script = ["./server.js"]\n',
+    files: {
+      'server/src/index.ts': "console.log('docs');\nexport {};\n",
+      'README.md': '# Docs addon\n',
+      'README.ru.md': '# Аддон docs\n',
+      'README.de.md': '# Docs addon (de)\n',
+      'README.txt': 'not a markdown readme\n',
+      'LICENSE': 'MIT\n',
+      'types/index.d.ts': 'export interface DocsGame {\n  Hello?: () => string;\n}\n',
+      'types/generated/protocol.d.ts': 'export interface DocsPayload {\n  reason: string;\n}\n',
+    },
+  });
+
+  writeAddon(dir, 'types-no-entry', {
+    manifest: 'server_script = ["./server.js"]\n',
+    files: {
+      'server/src/index.ts': "console.log('no entry');\nexport {};\n",
+      'types/other.d.ts': 'export interface Other {}\n',
+    },
+  });
+
   writeAddon(dir, 'other', {
     packageName: '@acme/cybermp-other',
     manifest: 'client_script = ["./client.js"]\n',
@@ -849,6 +910,7 @@ interface AddonFixture {
   packageName?: string;
   version?: string;
   description?: string;
+  license?: string;
   manifest: string;
   files?: Record<string, string>;
   prebuilt?: boolean;
@@ -865,6 +927,7 @@ function writeAddon(project: string, name: string, fixture: AddonFixture): void 
     version: fixture.version ?? '1.1.0',
     private: true,
     ...(fixture.description === undefined ? {} : { description: fixture.description }),
+    ...(fixture.license === undefined ? {} : { license: fixture.license }),
     cybermp: marker,
   });
   writeText(join(addonDir, 'resource.toml'), fixture.manifest);

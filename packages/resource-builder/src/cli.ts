@@ -139,6 +139,11 @@ Options:
                        subset of client, server, shared, browser; default
                        client,server.
   --shared             Include the shared realm (create).
+  --ship-types         Ship generated TypeScript declarations (init, create):
+                       the shared realm holds the shapes, its \`types:emit\`
+                       script writes them into \`types/generated\`, and
+                       \`types/index.d.ts\` re-exports them for consumers. Off
+                       by default; the emit runs after the install.
   --browser=<flavor>   Browser page flavor (init, create): html, react, vue or
                        svelte. Implies the browser realm; default html, or the
                        existing flavor on an init refresh.
@@ -199,6 +204,7 @@ interface Flags {
   types?: string;
   realms?: string;
   shared?: boolean;
+  'ship-types'?: boolean;
   browser?: string;
   force?: boolean;
   /** Accept every default without prompting. */
@@ -251,6 +257,7 @@ const COMMAND_FLAGS: Record<string, ReadonlySet<keyof Flags>> = {
   init: new Set([
     'template',
     'types',
+    'ship-types',
     'pm',
     'browser',
     'no-browser',
@@ -258,7 +265,7 @@ const COMMAND_FLAGS: Record<string, ReadonlySet<keyof Flags>> = {
     'no-lint',
     'force',
   ]),
-  create: new Set(['realms', 'shared', 'browser', 'types', 'no-install', 'pm']),
+  create: new Set(['realms', 'shared', 'ship-types', 'browser', 'types', 'no-install', 'pm']),
   // `watch` is listed only so `runBuild` can refuse it with its own message;
   // it is not a build option and is not advertised in the usage block.
   build: new Set(['filter', 'no-browser', 'no-redscripts', 'watch']),
@@ -395,6 +402,7 @@ async function runInit(args: string[], flags: Flags): Promise<void> {
       install: flags['no-install'] === true ? false : undefined,
       lint: flags['no-lint'] === true ? false : undefined,
       types: typesMode(flags),
+      shipTypes: flags['ship-types'] === true ? true : undefined,
       browser: flags['no-browser'] === true ? false : browserFlavor(flags),
       force: flags.force === true,
       yes: flags.yes === true,
@@ -469,6 +477,7 @@ async function runCreate(args: string[], flags: Flags): Promise<void> {
         browser: browserFlavor(flags),
         install: flags['no-install'] === true ? false : undefined,
         types: typesMode(flags),
+        shipTypes: flags['ship-types'] === true ? true : undefined,
         pm: packageManager(flags),
         yes: flags.yes === true,
         noInput: flags['no-input'] === true,
@@ -908,6 +917,7 @@ function readOptions(argv: string[]): { flags: Flags; positionals: string[] } | 
         'no-lint': { type: 'boolean' },
         realms: { type: 'string' },
         shared: { type: 'boolean' },
+        'ship-types': { type: 'boolean' },
         browser: { type: 'string' },
         force: { type: 'boolean' },
         yes: { type: 'boolean' },

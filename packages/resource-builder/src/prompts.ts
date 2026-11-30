@@ -162,6 +162,8 @@ export interface InitAnswers {
   pm: PackageManager;
   /** Type-package set to pin (never `none`: `init` scaffolds typed addons). */
   types: TypesMode;
+  /** Ship generated declarations from the shared realm (`--ship-types`). */
+  shipTypes: boolean;
   /** Include the biome config and dependency. */
   lint: boolean;
   /** Browser realm flavor, or `false` for no browser realm. */
@@ -184,6 +186,8 @@ export interface InitAnswerInput {
   template?: string;
   pm?: PackageManager;
   types?: TypesMode;
+  /** Ship generated declarations from the shared realm (`--ship-types`). */
+  shipTypes?: boolean;
   lint?: boolean;
   browser?: BrowserFlavor | false;
   install?: boolean;
@@ -212,6 +216,8 @@ export interface CreateAnswers {
   browser?: BrowserFlavor;
   /** Type-package set to pin. */
   types: TypesMode;
+  /** Ship generated declarations from the shared realm (`--ship-types`). */
+  shipTypes: boolean;
   /** Run the package manager after writing. */
   install: boolean;
   /** Package manager override. */
@@ -228,6 +234,8 @@ export interface CreateAnswerInput {
   shared?: boolean;
   browser?: BrowserFlavor;
   types?: TypesMode;
+  /** Ship generated declarations from the shared realm (`--ship-types`). */
+  shipTypes?: boolean;
   install?: boolean;
   pm?: PackageManager;
   /** Stream the package manager's output to stderr. */
@@ -330,6 +338,16 @@ export async function resolveInitAnswers(
         )
       : 'official');
 
+  const shipTypes =
+    partial.shipTypes ??
+    (asking
+      ? await prompter.confirm({
+          id: 'ship-types',
+          message: 'Generate consumer types from the shared realm?',
+          default: false,
+        })
+      : false);
+
   const lint =
     partial.lint ??
     (asking
@@ -362,6 +380,7 @@ export async function resolveInitAnswers(
     template: partial.template,
     pm,
     types,
+    shipTypes,
     lint,
     browser,
     install,
@@ -431,6 +450,16 @@ export async function resolveCreateAnswers(
         )
       : 'official');
 
+  const shipTypes =
+    partial.shipTypes ??
+    (asking
+      ? await prompter.confirm({
+          id: 'ship-types',
+          message: 'Generate consumer types from the shared realm?',
+          default: false,
+        })
+      : false);
+
   const install =
     partial.install ??
     (asking
@@ -448,6 +477,7 @@ export async function resolveCreateAnswers(
     shared: partial.shared,
     browser,
     types,
+    shipTypes,
     install,
     pm: partial.pm,
     verbose: partial.verbose,

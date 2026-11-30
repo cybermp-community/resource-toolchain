@@ -80,6 +80,13 @@ import {
   type BrowserFlavor,
 } from '../scaffold/browser.js';
 import {
+  emitArguments,
+  emitShippedTypes,
+  SHIPPED_TYPES_ENTRY,
+  SHIPPED_TYPES_SCRIPT,
+  shippedTypesBuildTsconfig,
+} from '../scaffold/shippedTypes.js';
+import {
   requireTypePin,
   resolveTypePins,
   TYPED_REALMS,
@@ -155,6 +162,17 @@ export interface CreateAddonOptions {
    * package and declares `mp` as `unknown`.
    */
   types?: TypesMode;
+  /**
+   * Ship generated TypeScript declarations with the addon (`--ship-types`).
+   *
+   * The shapes live in the `shared` realm, which is implied by the flag: the
+   * realm package gains a `types:emit` script that writes declarations into
+   * `types/generated`, and `types/index.d.ts` re-exports them, so a consumer
+   * can import the addon package's types and merge them into its own program.
+   * The emit runs once the install has put `tsc` in place; a failed emit is
+   * reported and leaves the scaffold written.
+   */
+  shipTypes?: boolean;
 }
 
 /** Everything the generated tree is built from, resolved before any write. */
@@ -175,6 +193,8 @@ interface AddonContext {
   sharedSpec: string;
   /** Root and realm package names. */
   names: AddonNames;
+  /** Whether the addon ships generated declarations (`--ship-types`). */
+  shipTypes: boolean;
 }
 
 /**
@@ -212,6 +232,7 @@ export async function createAddon(options: CreateAddonOptions): Promise<string> 
     flavor: options.browser ?? DEFAULT_BROWSER_FLAVOR,
     sharedSpec: sharedDependencySpec(packageManager),
     names,
+    shipTypes: options.shipTypes === true,
   };
   await writeTree(addonDir, await addonFiles(context));
   if (workspaceUpdate !== undefined) applyWorkspaceUpdate(workspaceUpdate);
@@ -221,6 +242,21 @@ export async function createAddon(options: CreateAddonOptions): Promise<string> 
     await runPackageManager(root, packageManager, ['install'], {
       verbose: options.verbose,
     });
+    if (context.shipTypes) {
+      await emitShippedTypes({
+        root,
+        packageManager,
+        sharedPackage: context.names.shared,
+        verbose: options.verbose,
+      });
+    }
+  } else if (context.shipTypes) {
+    // No install means no `tsc`, so the emit cannot run here: say how to run it.
+    const args = emitArguments(packageManager, context.names.shared);
+    process.stderr.write(
+      `cybermp: skipped the install, so run \`${packageManager} ${args.join(' ')}\` in ${root} ` +
+        'before `cybermp pack` to generate the shipped types\n',
+    );
   }
 
   return addonDir;
@@ -348,6 +384,8 @@ function normalizeRealms(options: CreateAddonOptions): AddonRealm[] {
 
   const wanted = new Set<AddonRealm>(requested);
   if (options.shared === true) wanted.add('shared');
+  // Declarations are generated from the shared realm, so shipping them implies it.
+  if (options.shipTypes === true) wanted.add('shared');
   if (options.browser !== undefined) wanted.add('browser');
   if (wanted.size === 0) {
     throw new BuilderError('create.bad-realm', `an addon needs at least one realm`);
@@ -495,6 +533,10 @@ async function addonFiles(context: AddonContext): Promise<Map<string, string>> {
       );
     }
   }
+  if (context.shipTypes) {
+    files.set('shared/tsconfig.build.json', json(shippedTypesBuildTsconfig()));
+    files.set('types/index.d.ts', SHIPPED_TYPES_ENTRY);
+  }
   return files;
 }
 
@@ -546,7 +588,10 @@ function realmManifest(
     document['main'] = './src/index.ts';
     document['types'] = './src/index.ts';
   }
-  document['scripts'] = { typecheck: 'tsc --noEmit' };
+  document['scripts'] =
+    realm === 'shared' && context.shipTypes
+      ? { typecheck: 'tsc --noEmit', 'types:emit': SHIPPED_TYPES_SCRIPT }
+      : { typecheck: 'tsc --noEmit' };
 
   if ((realm === 'client' || realm === 'server') && context.realms.includes('shared')) {
     document['dependencies'] = { [context.names.shared]: context.sharedSpec };
