@@ -37,7 +37,7 @@
  * malformed `browser` block is `build.bad-config`, an uninspectable browser
  * directory is `build.browser-read`, and a failed copy is `build.copy`.
  */
-import { type ChildProcess, spawn } from 'node:child_process';
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { cp, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { BrowserBuildConfig } from '@cybermp-community/addon';
@@ -341,10 +341,27 @@ function signalTree(
   pid: number | undefined,
   signal: NodeJS.Signals,
 ): void {
+  if (process.platform === 'win32') {
+    // Windows has no process groups. `child.kill` stops the shell but leaves
+    // the package manager and its children holding the browser directory, so a
+    // timed-out build cannot be cleaned up. `taskkill /T` takes the whole tree.
+    if (pid !== undefined) {
+      const result = spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      if (result.error === undefined && result.status === 0) return;
+    }
+    try {
+      child.kill(signal);
+    } catch {
+      // Already gone.
+    }
+    return;
+  }
   try {
-    // `detached` made the child a group leader on POSIX, so -pid is its tree;
-    // Windows has no process groups, and child.kill is all there is.
-    if (process.platform === 'win32' || pid === undefined) child.kill(signal);
+    // `detached` made the child a group leader, so -pid is its tree.
+    if (pid === undefined) child.kill(signal);
     else process.kill(-pid, signal);
   } catch {
     // Already gone, or the group was never created: nothing left to signal.

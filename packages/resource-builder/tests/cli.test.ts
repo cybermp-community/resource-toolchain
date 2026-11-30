@@ -326,7 +326,10 @@ describe('cybermp prompts', () => {
       { cwd: target, encoding: 'utf8' },
     );
 
-    expect(r.status).toBe(130);
+    expect(
+      r.status,
+      `status=${String(r.status)} stdout=${r.stdout} stderr=${r.stderr}`,
+    ).toBe(130);
     expect(r.stderr).toBe('');
     expect(existsSync(join(target, 'cancelled'))).toBe(false);
   });

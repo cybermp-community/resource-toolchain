@@ -26,7 +26,7 @@ import {
 import { rename } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { validateAddon } from '@cybermp-community/addon';
 import { list } from 'tar';
@@ -687,7 +687,7 @@ c({ gzip: true, file: path.join(dir, name), cwd: process.cwd() }, files);
   const result = spawnSync('node', [cli, 'pack', 'hud', '--tarball'], {
     cwd: root,
     encoding: 'utf8',
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` },
+    env: { ...process.env, PATH: [bin, process.env.PATH ?? ''].join(delimiter) },
   });
 
   expect(result.status).toBe(0);

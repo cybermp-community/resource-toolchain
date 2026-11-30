@@ -30,7 +30,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  rmSync(ROOT, { recursive: true, force: true });
+  // Windows can hold a handle on a directory a timed-out child just left, so a
+  // single removal can fail with EBUSY/EPERM. Retry briefly instead of failing
+  // the test on cleanup.
+  rmSync(ROOT, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 function sourceAddon(dir: string, name: string): ResolvedAddon {
