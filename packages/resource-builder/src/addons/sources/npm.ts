@@ -215,7 +215,9 @@ export async function addNpmAddon(
   // already depends on `name@1` overwrites the entry, and a failed validation
   // must put `name@1` back rather than delete the dependency.
   const previous = previousDependency(root, spec.name);
-  await runPackageManager(root, pm, ['add', argument], { verbose: options.verbose });
+  await runPackageManager(root, pm, ['add', argument, ...rootDependencyFlags(pm)], {
+    verbose: options.verbose,
+  });
 
   const dir = installedDirectory(root, spec.name);
   if (dir === undefined) {
@@ -350,13 +352,13 @@ async function rollback(
 ): Promise<string | undefined> {
   try {
     if (previous === undefined) {
-      await runPackageManager(root, pm, ['remove', name], { verbose });
+      await runPackageManager(root, pm, ['remove', name, ...rootDependencyFlags(pm)], { verbose });
       return undefined;
     }
 
     const args = ['add'];
     if (previous.section === 'devDependencies') args.push(devFlag(pm));
-    args.push(`${name}@${previous.range}`);
+    args.push(`${name}@${previous.range}`, ...rootDependencyFlags(pm));
     await runPackageManager(root, pm, args, { verbose });
     return undefined;
   } catch (error) {
@@ -372,6 +374,18 @@ async function rollback(
  */
 function devFlag(pm: PackageManager): string {
   return pm === 'bun' ? '--dev' : '-D';
+}
+
+/**
+ * Flags that make a dependency command act on the project root itself.
+ *
+ * `pnpm add` and `pnpm remove` in a workspace refuse to touch the root manifest
+ * unless the command names it with `-w`, and a scaffolded project *is* a
+ * workspace root that declares its addon dependencies. The other managers treat
+ * the directory they run in as the target and need nothing.
+ */
+export function rootDependencyFlags(pm: PackageManager): string[] {
+  return pm === 'pnpm' ? ['-w'] : [];
 }
 
 /**

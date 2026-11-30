@@ -380,6 +380,17 @@ describe('addAddon', () => {
     expect(readFileSync(FAKE_PM_LOG, 'utf8')).toContain('add @acme/hud@1.2.0');
   });
 
+  it('names the workspace root when pnpm mutates a dependency', async () => {
+    // `pnpm add` and `pnpm remove` at a workspace root refuse without `-w`, and
+    // a scaffolded project is a workspace root: without the flag every install
+    // of an npm addon failed with `pm.failed`.
+    await addAddon(NPM_ROOT, '@acme/hud@1.2.0', { pm: 'pnpm' });
+    expect(readFileSync(FAKE_PM_LOG, 'utf8')).toContain('add @acme/hud@1.2.0 -w');
+
+    await removeAddon(NPM_ROOT, '@acme/hud', { pm: 'pnpm' });
+    expect(readFileSync(FAKE_PM_LOG, 'utf8')).toContain('remove @acme/hud -w');
+  });
+
   it('rolls back when validation fails', async () => {
     await expect(
       addAddon(NPM_ROOT, '@acme/broken@1.0.0', { pm: 'pnpm' }),
