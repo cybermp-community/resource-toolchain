@@ -1,6 +1,6 @@
 {
   "name": "@cybermp-community/addon",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Addon contract for CyberMP: resource.toml types, package marker, validator and `cybermp-addon` CLI.",
   "keywords": [
     "cybermp",
