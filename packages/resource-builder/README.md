@@ -388,10 +388,11 @@ and moved to `<workDir>/pack/<name>` only after it passes validation:
    bundled with esbuild and the browser page is built or copied, exactly as
    `cybermp build` does it.
 3. A distribution `package.json` is written: the addon root's name, version,
-   description and license (each omitted when absent), `type: "module"`, no
-   `private`, no `scripts` and no dependencies, the `cybermp` marker with
-   `build: false` and `requires` when the addon has any, and `files` — every
-   produced content path.
+   description, license and repository (each omitted when absent), `type:
+   "module"`, no `private`, no `scripts` and no dependencies, the `cybermp`
+   marker with `build: false` and `requires` when the addon has any, and
+   `files` — every produced content path. `repository` is what npm compares
+   with the provenance bundle, so an addon published with provenance needs it.
 4. Every manifest-referenced script, `cef_url` and `file` entry is resolved
    against the built stage, so a missing literal or a glob that matches no
    regular file (including `browser/**` output) is an error. The tree then runs
