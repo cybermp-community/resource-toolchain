@@ -515,13 +515,19 @@ it('refuses a reserved resource name and writes nothing', async () => {
   const root = project('reserved');
   const before = readFileSync(join(root, 'cybermp.config.json'), 'utf8');
 
-  for (const name of ['final_redscripts', 'hotreload', 'core', 'mp', 'resources']) {
+  for (const name of ['final_redscripts', 'core', 'mp', 'resources']) {
     await expect(createAddon({ name, dir: root, install: false })).rejects.toThrowError(
       /create\.reserved-name/,
     );
     expect(existsSync(join(root, 'addons', name))).toBe(false);
   }
   expect(readFileSync(join(root, 'cybermp.config.json'), 'utf8')).toBe(before);
+});
+
+it('creates an addon named hotreload', async () => {
+  const root = project('hotreload-free');
+  await createAddon({ name: 'hotreload', dir: root, realms: ['server'], install: false });
+  expect(existsSync(join(root, 'addons/hotreload/package.json'))).toBe(true);
 });
 
 it('refuses a name that is not a resource name', async () => {

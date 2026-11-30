@@ -31,7 +31,7 @@ function dirWithoutPackageJson(): string {
 }
 
 /** The reserved names, written out so a change to the constant is visible here. */
-const RESERVED = ['final_redscripts', 'hotreload', 'core', 'mp', 'resources'];
+const RESERVED = ['final_redscripts', 'core', 'mp', 'resources'];
 
 afterAll(() => {
   rmSync(ROOT, { recursive: true, force: true });
@@ -56,7 +56,7 @@ describe('readAddonPackage', () => {
 });
 
 describe('package marker contract', () => {
-  it('declares exactly the five reserved names', () => {
+  it('declares exactly the four reserved names', () => {
     expect([...RESERVED_RESOURCE_NAMES]).toEqual(RESERVED);
   });
 
@@ -102,6 +102,11 @@ describe('package marker contract', () => {
       expect(() => readAddonPackage(dirWith({ cybermp: { resource } })))
         .toThrowError(/package\.reserved-name/);
     }
+  });
+
+  it('accepts the community hotreload resource name', () => {
+    const pkg = readAddonPackage(dirWith({ cybermp: { resource: 'hotreload' } }));
+    expect(pkg.resource).toBe('hotreload');
   });
 
   it('rejects a non-array requires', () => {
