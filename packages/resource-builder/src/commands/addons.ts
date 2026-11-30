@@ -35,6 +35,7 @@ import { verifyReleaseInstall } from '../addons/release.js';
 import {
   addNpmAddon,
   detectPackageManager,
+  rootDependencyFlags,
   runPackageManager,
   type PackageManager,
 } from '../addons/sources/npm.js';
@@ -262,7 +263,7 @@ export async function removeAddon(
     if (packageName !== undefined) {
       const pm = detectPackageManager(config.root, options.pm);
       const resourceName = installedResourceName(config.root, packageName);
-      await runPackageManager(config.root, pm, ['remove', packageName], {
+      await runPackageManager(config.root, pm, ['remove', packageName, ...rootDependencyFlags(pm)], {
         verbose: options.verbose,
       });
       dependencyName = packageName;
