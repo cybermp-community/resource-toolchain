@@ -98,6 +98,19 @@ it('packs the addon README, LICENSE, types and license field for the registry pa
   expect(readFileSync(join(report.dir, 'LICENSE'), 'utf8')).toContain('MIT');
 });
 
+it('copies the repository so npm can match the provenance bundle', async () => {
+  const pkg = readPackage((await packAddon(root, 'docs')).dir);
+  expect(pkg['repository']).toEqual({
+    type: 'git',
+    url: 'git+https://github.com/acme/docs.git',
+  });
+});
+
+it('omits the repository when the addon package has none', async () => {
+  const pkg = readPackage((await packAddon(root, 'hud')).dir);
+  expect('repository' in pkg).toBe(false);
+});
+
 it('omits the types fields when the addon ships no types', async () => {
   const pkg = readPackage((await packAddon(root, 'hud')).dir);
   expect(pkg['types']).toBeUndefined();
@@ -824,6 +837,7 @@ function writeProject(dir: string): void {
   writeAddon(dir, 'docs', {
     description: 'Addon that documents itself.',
     license: 'MIT',
+    repository: { type: 'git', url: 'git+https://github.com/acme/docs.git' },
     manifest: 'server_script = ["./server.js"]\n',
     files: {
       'server/src/index.ts': "console.log('docs');\nexport {};\n",
@@ -911,6 +925,7 @@ interface AddonFixture {
   version?: string;
   description?: string;
   license?: string;
+  repository?: unknown;
   manifest: string;
   files?: Record<string, string>;
   prebuilt?: boolean;
@@ -928,6 +943,7 @@ function writeAddon(project: string, name: string, fixture: AddonFixture): void 
     private: true,
     ...(fixture.description === undefined ? {} : { description: fixture.description }),
     ...(fixture.license === undefined ? {} : { license: fixture.license }),
+    ...(fixture.repository === undefined ? {} : { repository: fixture.repository }),
     cybermp: marker,
   });
   writeText(join(addonDir, 'resource.toml'), fixture.manifest);

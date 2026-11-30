@@ -20,7 +20,8 @@
  *    directory. Its `browser/` subtree is skipped when copying because the
  *    build supplies it, exactly as materialization treats a source addon;
  * 3. a distribution `package.json` is written at the package root: the addon's
- *    own name/version/description (description omitted when absent), `type:
+ *    own name/version/description/license/repository (each omitted when the
+ *    addon declares none), `type:
  *    module`, `cybermp: { resource, requires?, build: false }` and a `files`
  *    array holding every produced path. No `private`, no `scripts` and no
  *    dependencies: the package is data, not a workspace;
@@ -445,6 +446,7 @@ function distributionPackage(
     version: addon.version,
     ...(root.description === undefined ? {} : { description: root.description }),
     ...(root.license === undefined ? {} : { license: root.license }),
+    ...(root.repository === undefined ? {} : { repository: root.repository }),
     ...(files.includes(TYPES_ENTRY)
       ? {
           types: `./${TYPES_ENTRY}`,
@@ -468,6 +470,34 @@ interface RootManifest {
   description?: string;
   /** The declared `license`, when it is a non-empty string. */
   license?: string;
+  /**
+   * The declared `repository`, when it names a location.
+   *
+   * npm compares `repository.url` with the repository the provenance bundle was
+   * built from and rejects the upload when they disagree, so an addon published
+   * with provenance has to carry it — and an addon that declares none gets none,
+   * rather than a guessed URL.
+   */
+  repository?: string | { type?: string; url: string; directory?: string };
+}
+
+/**
+ * A repository declaration worth publishing: a non-empty string, or an object
+ * with a non-empty `url` (the field npm validates), keeping `type` and
+ * `directory` when they are strings.
+ */
+function repositoryField(value: unknown): RootManifest['repository'] | undefined {
+  if (typeof value === 'string') return value.trim() === '' ? undefined : value;
+  if (!isRecord(value)) return undefined;
+  const url = value['url'];
+  if (typeof url !== 'string' || url.trim() === '') return undefined;
+  const type = value['type'];
+  const directory = value['directory'];
+  return {
+    ...(typeof type === 'string' && type.trim() !== '' ? { type } : {}),
+    url,
+    ...(typeof directory === 'string' && directory.trim() !== '' ? { directory } : {}),
+  };
 }
 
 /**
@@ -503,12 +533,14 @@ function readRootManifest(addon: ResolvedAddon): RootManifest {
   const name = manifest['name'];
   const description = manifest['description'];
   const license = manifest['license'];
+  const repository = repositoryField(manifest['repository']);
   return {
     name: typeof name === 'string' && name.trim() !== '' ? name : addon.name,
     ...(typeof description === 'string' && description.trim() !== ''
       ? { description }
       : {}),
     ...(typeof license === 'string' && license.trim() !== '' ? { license } : {}),
+    ...(repository === undefined ? {} : { repository }),
   };
 }
 
