@@ -422,6 +422,37 @@ entry is required — a `types/` directory without `types/index.d.ts` fails with
 resolve only for an addon installed from npm; a release archive is unpacked
 outside `node_modules`.
 
+Shapes that already exist as TypeScript can be generated instead of written
+twice: keep them in the `shared` realm as plain `.ts` files with only
+`export interface`/`export type` (esbuild drops them from the bundles) and emit
+declarations into `types/generated`:
+
+```json
+// shared/tsconfig.build.json
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "outDir": "../types/generated"
+  }
+}
+```
+
+```ts
+// types/index.d.ts
+export * from './generated/index.js';
+```
+
+`pnpm --filter '<shared package>' exec tsc -p tsconfig.build.json` produces the
+directory; commit it so `pack` does not need a compiler. Two rules make the
+result sound. Use `.ts`, not `.d.ts`: declaration emit does not copy `.d.ts`
+inputs into `outDir`, so a re-export of one leaves a module the package does not
+contain. And do not import engine types (`@cybermp/*-types`) from those files:
+the official and community type sets are different packages, so a declaration
+that imports one cannot compile in a project pinned to the other.
+
 A packed directory carries a dedicated `.cybermp-pack.json` marker. Format 3
 records `format`, `addon`, `version`, `out` and `files`: `out` is the real
 destination the package was written to, and `files` holds every generated path

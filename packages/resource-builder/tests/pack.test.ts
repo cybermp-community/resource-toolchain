@@ -78,7 +78,14 @@ it('packs the addon README, LICENSE, types and license field for the registry pa
   const pkg = readPackage(report.dir);
 
   expect(report.files).toEqual(
-    expect.arrayContaining(['README.md', 'README.ru.md', 'README.de.md', 'LICENSE', 'types/index.d.ts']),
+    expect.arrayContaining([
+      'README.md',
+      'README.ru.md',
+      'README.de.md',
+      'LICENSE',
+      'types/index.d.ts',
+      'types/generated/protocol.d.ts',
+    ]),
   );
   expect(report.files).not.toContain('README.txt');
   expect(pkg['license']).toBe('MIT');
@@ -826,6 +833,7 @@ function writeProject(dir: string): void {
       'README.txt': 'not a markdown readme\n',
       'LICENSE': 'MIT\n',
       'types/index.d.ts': 'export interface DocsGame {\n  Hello?: () => string;\n}\n',
+      'types/generated/protocol.d.ts': 'export interface DocsPayload {\n  reason: string;\n}\n',
     },
   });
 
