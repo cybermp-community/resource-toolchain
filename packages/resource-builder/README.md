@@ -371,14 +371,18 @@ and moved to `<workDir>/pack/<name>` only after it passes validation:
 
 1. `resource.toml` is copied verbatim and every `file` glob match is copied with
    its relative path (`.reds` sources and data assets included). For a source
-   addon the `browser/` subtree is not copied — the build supplies it.
+   addon the `browser/` subtree is not copied — the build supplies it. A
+   `README.md`, `README.ru.md`, `LICENSE` or `LICENSE.md` at the addon root is
+   copied as well when present: the registry page renders the readme and the
+   license file, and the server never reads either.
 2. The local addon build runs: `client.js` and `server.js` are
    bundled with esbuild and the browser page is built or copied, exactly as
    `cybermp build` does it.
-3. A distribution `package.json` is written: the addon root's name, version and
-   description (omitted when absent), `type: "module"`, no `private`, no
-   `scripts` and no dependencies, the `cybermp` marker with `build: false` and
-   `requires` when the addon has any, and `files` — every produced content path.
+3. A distribution `package.json` is written: the addon root's name, version,
+   description and license (each omitted when absent), `type: "module"`, no
+   `private`, no `scripts` and no dependencies, the `cybermp` marker with
+   `build: false` and `requires` when the addon has any, and `files` — every
+   produced content path.
 4. Every manifest-referenced script, `cef_url` and `file` entry is resolved
    against the built stage, so a missing literal or a glob that matches no
    regular file (including `browser/**` output) is an error. The tree then runs

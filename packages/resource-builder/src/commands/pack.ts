@@ -13,7 +13,9 @@
  *    `pack.not-source` (it is already in publishable shape);
  * 2. the package is assembled in a unique staging directory beside the
  *    destination: the manifest, every non-`browser/` `file` glob match (`.reds`
- *    sources and data assets included), then {@link buildLocalAddon} writes
+ *    sources and data assets included), the addon's `README`/`LICENSE` files
+ *    when present (they belong to the registry page, not the resource), then
+ *    {@link buildLocalAddon} writes
  *    `client.js`, `server.js` and the built `browser/` directory into the same
  *    directory. Its `browser/` subtree is skipped when copying because the
  *    build supplies it, exactly as materialization treats a source addon;
@@ -129,6 +131,16 @@ const PACK_FORMAT = 3;
 
 /** `package.json` is distribution metadata, never shippable addon content. */
 const PACKAGE_JSON = 'package.json';
+
+/**
+ * Documentation a published package carries outside the resource itself.
+ *
+ * The registry page renders the package README and shows the license, and neither
+ * comes from `resource.toml`, so `pack` copies these files from the addon root
+ * when they exist. They are ordinary package files, not addon content: the
+ * server never reads them.
+ */
+const DOC_FILENAMES = ['README.md', 'README.ru.md', 'LICENSE', 'LICENSE.md'] as const;
 
 /** Options of {@link packAddon}, mirroring the `pack` flags. */
 export interface PackOptions {
@@ -342,6 +354,12 @@ async function copyManifestAndFiles(
     }
   }
 
+  for (const name of DOC_FILENAMES) {
+    const source = join(addon.dir, name);
+    if (!existsSync(source)) continue;
+    await copyFile(source, join(staging, name));
+  }
+
   return manifest;
 }
 
@@ -388,6 +406,7 @@ function distributionPackage(
     name: overrideName ?? root.name,
     version: addon.version,
     ...(root.description === undefined ? {} : { description: root.description }),
+    ...(root.license === undefined ? {} : { license: root.license }),
     type: 'module',
     cybermp: marker,
     files: [...files],
@@ -400,6 +419,8 @@ interface RootManifest {
   name: string;
   /** The declared `description`, when it is a non-empty string. */
   description?: string;
+  /** The declared `license`, when it is a non-empty string. */
+  license?: string;
 }
 
 /**
@@ -434,11 +455,13 @@ function readRootManifest(addon: ResolvedAddon): RootManifest {
   const manifest = isRecord(parsed) ? parsed : {};
   const name = manifest['name'];
   const description = manifest['description'];
+  const license = manifest['license'];
   return {
     name: typeof name === 'string' && name.trim() !== '' ? name : addon.name,
     ...(typeof description === 'string' && description.trim() !== ''
       ? { description }
       : {}),
+    ...(typeof license === 'string' && license.trim() !== '' ? { license } : {}),
   };
 }
 

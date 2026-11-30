@@ -73,6 +73,16 @@ it('packs a source addon into a valid prebuilt package', async () => {
   expect(validation.ok).toBe(true);
 });
 
+it('packs the addon README, LICENSE and license field for the registry page', async () => {
+  const report = await packAddon(root, 'docs');
+  const pkg = readPackage(report.dir);
+
+  expect(report.files).toEqual(expect.arrayContaining(['README.md', 'README.ru.md', 'LICENSE']));
+  expect(pkg['license']).toBe('MIT');
+  expect(readFileSync(join(report.dir, 'README.md'), 'utf8')).toContain('Docs addon');
+  expect(readFileSync(join(report.dir, 'LICENSE'), 'utf8')).toContain('MIT');
+});
+
 it('ships redscript sources and data assets', async () => {
   const report = await packAddon(root, 'hud');
   const pkg = readPackage(report.dir);
@@ -784,6 +794,18 @@ function writeProject(dir: string): void {
     manifest: 'client_script = ["./client.js"]\n',
   });
 
+  writeAddon(dir, 'docs', {
+    description: 'Addon that documents itself.',
+    license: 'MIT',
+    manifest: 'server_script = ["./server.js"]\n',
+    files: {
+      'server/src/index.ts': "console.log('docs');\nexport {};\n",
+      'README.md': '# Docs addon\n',
+      'README.ru.md': '# Аддон docs\n',
+      'LICENSE': 'MIT\n',
+    },
+  });
+
   writeAddon(dir, 'other', {
     packageName: '@acme/cybermp-other',
     manifest: 'client_script = ["./client.js"]\n',
@@ -849,6 +871,7 @@ interface AddonFixture {
   packageName?: string;
   version?: string;
   description?: string;
+  license?: string;
   manifest: string;
   files?: Record<string, string>;
   prebuilt?: boolean;
@@ -865,6 +888,7 @@ function writeAddon(project: string, name: string, fixture: AddonFixture): void 
     version: fixture.version ?? '1.1.0',
     private: true,
     ...(fixture.description === undefined ? {} : { description: fixture.description }),
+    ...(fixture.license === undefined ? {} : { license: fixture.license }),
     cybermp: marker,
   });
   writeText(join(addonDir, 'resource.toml'), fixture.manifest);
