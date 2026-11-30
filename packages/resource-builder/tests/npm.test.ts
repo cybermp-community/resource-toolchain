@@ -2,8 +2,10 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveNpmAddons } from '../src/addons/npm.js';
+import { runPackageManager } from '../src/addons/sources/npm.js';
+import { prependToPath, writeFakeBinary } from './fixtures/fakeBinary.js';
 
 const FIXTURES = fileURLToPath(new URL('./fixtures', import.meta.url));
 const NPM_ROOT = join(FIXTURES, 'project-npm');
@@ -89,5 +91,47 @@ describe('resolveNpmAddons', () => {
 
       await expect(resolveNpmAddons(root)).resolves.toEqual([]);
     }
+  });
+});
+
+describe('runPackageManager --verbose', () => {
+  const verboseDirs: string[] = [];
+  const restores: Array<() => void> = [];
+
+  afterEach(() => {
+    for (const restore of restores.splice(0)) restore();
+    for (const dir of verboseDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  /** A fake `npm` that prints one line on each stream, and a project to run it in. */
+  function setup(): { root: string } {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'cybermp-pm-verbose-')));
+    verboseDirs.push(root);
+    const bin = join(root, 'bin');
+    writeFakeBinary(
+      bin,
+      'npm',
+      "process.stdout.write('fake-npm-out\\n');\nprocess.stderr.write('fake-npm-err\\n');\n",
+    );
+    restores.push(prependToPath(bin));
+    return { root };
+  }
+
+  it('streams the captured output to stderr only when asked', async () => {
+    const { root } = setup();
+    const written: string[] = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => {
+      written.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write);
+
+    await runPackageManager(root, 'npm', ['install'], { verbose: true });
+    expect(written.join('')).toContain('fake-npm-out');
+    expect(written.join('')).toContain('fake-npm-err');
+
+    written.length = 0;
+    await runPackageManager(root, 'npm', ['install']);
+    expect(written.join('')).not.toContain('fake-npm-out');
   });
 });

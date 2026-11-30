@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parseManifest } from '../src/manifest.js';
@@ -114,19 +116,49 @@ describe('checkManifestPaths contract', () => {
     expect(checkManifestPaths(OK_DIR, { file: ['./browser/*'] })).toEqual([]);
   });
 
-  it('warns, but does not fail, when a glob match is not a regular file', () => {
-    const issues = checkManifestPaths(OK_DIR, { file: ['./*'] });
-    expect(issues).toContainEqual(
-      expect.objectContaining({ code: 'file.pattern-not-file', level: 'warning', path: 'browser' }),
-    );
-    expect(issues.every((issue) => issue.level === 'warning')).toBe(true);
+  it('does not warn about directories when the same glob ships files', () => {
+    expect(checkManifestPaths(OK_DIR, { file: ['./*'] })).toEqual([]);
   });
 
-  it('keeps a directory match separate from a missing path', () => {
-    const issues = checkManifestPaths(OK_DIR, { file: ['./browser'] });
-    expect(issues).toEqual([
-      expect.objectContaining({ code: 'file.pattern-not-file', level: 'warning', path: 'browser' }),
-    ]);
+  it('warns once, not once per directory, when a glob ships only directories', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cybermp-addon-paths-'));
+    try {
+      mkdirSync(join(dir, 'assets', 'nested'), { recursive: true });
+      const issues = checkManifestPaths(dir, { file: ['./assets/**/*'] });
+      expect(issues).toHaveLength(1);
+      expect(issues[0]).toMatchObject({
+        code: 'file.pattern-not-file',
+        level: 'warning',
+        path: 'assets/nested',
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('stays silent when a nested glob matches a file among directories', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cybermp-addon-paths-'));
+    try {
+      mkdirSync(join(dir, 'assets', 'nested'), { recursive: true });
+      writeFileSync(join(dir, 'assets', 'nested', 'map.bin'), 'x');
+      expect(checkManifestPaths(dir, { file: ['./assets/**/*'] })).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores node_modules matches entirely', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cybermp-addon-paths-'));
+    try {
+      writeFileSync(join(dir, 'client.js'), 'x');
+      mkdirSync(join(dir, 'node_modules', 'pkg'), { recursive: true });
+      writeFileSync(join(dir, 'node_modules', 'pkg', 'index.js'), 'x');
+      expect(checkManifestPaths(dir, { file: ['./**/*'] })).toEqual([]);
+      expect(checkManifestPaths(dir, { file: ['./node_modules/**/*'] }))
+        .toContainEqual(expect.objectContaining({ code: 'file.pattern-empty', level: 'warning' }));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('carries code, level, message and path on every issue', () => {

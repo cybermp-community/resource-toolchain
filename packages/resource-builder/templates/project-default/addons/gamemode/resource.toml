@@ -1,10 +1,12 @@
 #:schema https://schemas.cyber.mp/resource/schema.json
 
+# gamemode: the example addon. Every realm is a workspace package; this
+# manifest names the resource and the bundle entries the build compiles.
+
 client_script = ["./client.js"]
 server_script = ["./server.js"]
-
 cef_url = "./browser/index.html"
-
+file = ["./assets/**/*"]
 use_game_natives = true
 hotreload = true
 

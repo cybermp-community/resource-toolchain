@@ -1,7 +1,7 @@
 {
   "extends": "@cybermp-community/resource-builder/tsconfig.base.json",
   "compilerOptions": {
-    "types": ["node"]
+    "types": ["vite/client"]
   },
-  "include": ["addons/*/shared/src/**/*.ts"]
+  "include": ["env.d.ts", "src/**/*.ts", "vite.config.ts"]
 }

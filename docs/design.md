@@ -51,6 +51,56 @@ A resource package is recognised by a marker, not by a filename convention:
   shared bundle step, so the manifest is rejected rather than emitting a
   `shared_script` line that points at a file nothing produces.
 
+## Realm packages
+
+A source addon stopped being one package because one package cannot be one
+TypeScript program for four different runtimes. The client and browser both see
+an `mp` global, but of different types; the server sees a third; `shared` is
+plain TypeScript with no `mp` at all. Two `declare global { const mp: … }`
+declarations in one program are a conflict, not a configuration problem. The
+browser page also needs Vite and a framework, while the server bundle targets
+Node and must not pull either in.
+
+So the source layout is:
+
+- the addon root is the contract only: `package.json` with the `cybermp` marker
+  (`resource`, `requires`, `build` entries) and an optional `description`, plus
+  `resource.toml`; no scripts, no dependencies;
+- every realm — `client`, `server`, `shared`, `browser` — is a workspace package
+  with its own `package.json`, `tsconfig.json` (extending the builder's
+  `tsconfig.base.json`), `typecheck` script and dependencies. The `mp` global is
+  declared once per realm in `src/global.d.ts`;
+- `shared` is a normal TypeScript package (`main`/`types` → `./src/index.ts`)
+  that the other realms import by package name, because a relative path across
+  package roots would bypass the dependency the manifest declares;
+- `browser` is a Vite page rendered from a flavor template (`html`, `react`,
+  `vue`, `svelte`). The realm is found by its directory, not by a
+  `cybermp.build.browser` key, so `--no-browser` can leave it out without
+  leaving a dangling build entry.
+
+The realm set is the union of the realms named in `cybermp.build` and the realm
+directories that exist. That makes a client-only addon legal and keeps a
+directory that exists but is not yet in the marker visible to validation.
+`check` reports every deviation as `layout.legacy`; `build` calls the same
+predicate and throws before cleanup. It is an error rather than a warning
+because a half-migrated addon does not merely look old — its declared entries
+point at programs the build cannot compile, and a warning would let a broken
+build proceed. Prebuilt addons are exempt by construction: they ship files and
+never had realm sources.
+
+`create addon` also maintains the workspace globs (`addons/*` plus one per
+realm) and the shared dependency spec. pnpm and bun understand `workspace:*`,
+which links the member regardless of its version; npm and yarn do not, so they
+get `*` and resolve the member by name. The glob editing is textual so a
+hand-written `pnpm-workspace.yaml` keeps its comments and sibling keys, and
+`create addon` adds only the globs that are missing.
+
+Distribution crosses that boundary through `cybermp pack`: a published addon is
+a prebuilt package (`cybermp.build: false`) containing the bundles, the browser
+page and every file the manifest names, with a `files` list that covers all of
+them. The source layout is a project-internal convenience; the packed layout is
+what another project installs.
+
 ## Sources, and why the lock file matters
 
 An addon can come from three places, and all three are first class:

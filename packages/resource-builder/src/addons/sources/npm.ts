@@ -33,6 +33,8 @@ import {
   validateAddon,
 } from '@cybermp-community/addon';
 import { BuilderError, invalidAddonError } from '../../errors.js';
+import { lineWriter } from '../../lines.js';
+import type { ProgressReporter } from '../../progress.js';
 import type { ResolvedAddon } from '../types.js';
 import type { NpmAddonSpec } from './spec.js';
 
@@ -43,6 +45,25 @@ export type PackageManager = 'pnpm' | 'npm' | 'yarn' | 'bun';
 export interface NpmAddonOptions {
   /** Package manager override, as passed to `--pm`. */
   pm?: PackageManager;
+  /** Stream the package manager's captured output to stderr. */
+  verbose?: boolean;
+}
+
+/** Options for {@link runPackageManager}. */
+export interface RunPackageManagerOptions {
+  /** Stream the child's stdout and stderr to stderr as it arrives. */
+  verbose?: boolean;
+  /**
+   * Write streamed diagnostics through this reporter instead of `stderr`
+   * directly, so a live progress line is ended and restored around each line.
+   */
+  progress?: ProgressReporter;
+}
+
+/** Captured output of a finished package-manager run. */
+export interface RunPackageManagerResult {
+  stdout: string;
+  stderr: string;
 }
 
 /** Where a dependency the add replaced was declared. */
@@ -70,16 +91,17 @@ const LOCKFILES: readonly { file: string; pm: PackageManager }[] = [
 ];
 
 /**
- * Pick the package manager for `root`.
+ * Pick the package manager `root` itself declares, or `undefined` when it
+ * declares none.
  *
- * Explicit wins; then the root `package.json` `packageManager` field; then a
- * lockfile; then npm. A `packageManager` such as `deno@2` is `pm.unsupported`
- * instead of silently falling back, because driving a project with another
- * manager would leave two lockfiles disagreeing.
+ * The root `package.json` `packageManager` field wins over a lockfile. A
+ * `packageManager` such as `deno@2` is `pm.unsupported` instead of silently
+ * falling back, because driving a project with another manager would leave two
+ * lockfiles disagreeing. Callers that have an enclosing project use this to
+ * distinguish "declares nothing" from the npm default, so they can fall back to
+ * the project root before choosing npm.
  */
-export function detectPackageManager(root: string, explicit?: PackageManager): PackageManager {
-  if (explicit !== undefined) return explicit;
-
+export function findPackageManager(root: string): PackageManager | undefined {
   const declared = declaredPackageManager(root);
   if (declared !== undefined) {
     if ((PACKAGE_MANAGERS as readonly string[]).includes(declared)) {
@@ -95,7 +117,18 @@ export function detectPackageManager(root: string, explicit?: PackageManager): P
   for (const lockfile of LOCKFILES) {
     if (existsSync(join(root, lockfile.file))) return lockfile.pm;
   }
-  return 'npm';
+  return undefined;
+}
+
+/**
+ * Pick the package manager for `root`.
+ *
+ * An explicit `--pm` wins; otherwise the declaration or lockfile
+ * {@link findPackageManager} sees; otherwise npm, which ships with Node.
+ */
+export function detectPackageManager(root: string, explicit?: PackageManager): PackageManager {
+  if (explicit !== undefined) return explicit;
+  return findPackageManager(root) ?? 'npm';
 }
 
 /**
@@ -182,7 +215,7 @@ export async function addNpmAddon(
   // already depends on `name@1` overwrites the entry, and a failed validation
   // must put `name@1` back rather than delete the dependency.
   const previous = previousDependency(root, spec.name);
-  await runPackageManager(root, pm, ['add', argument]);
+  await runPackageManager(root, pm, ['add', argument], { verbose: options.verbose });
 
   const dir = installedDirectory(root, spec.name);
   if (dir === undefined) {
@@ -195,7 +228,7 @@ export async function addNpmAddon(
   const validation = await validateAddon(dir, { kind: 'prebuilt' });
   const addonPackage = validation.ok ? tryReadPackage(dir) : undefined;
   if (!validation.ok || addonPackage === undefined) {
-    const rollbackError = await rollback(root, pm, spec.name, previous);
+    const rollbackError = await rollback(root, pm, spec.name, previous, options.verbose);
     const failure = validation.ok
       ? new BuilderError(
           'npm.bad-package',
@@ -236,31 +269,48 @@ export async function runPackageManager(
   root: string,
   pm: PackageManager,
   args: readonly string[],
-): Promise<void> {
+  options: RunPackageManagerOptions = {},
+): Promise<RunPackageManagerResult> {
+  const verbose = options.verbose === true;
   const windows = process.platform === 'win32';
   const command = [pm, ...args].join(' ');
-  const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
-    (resolveRun, rejectRun) => {
-      const child = windows
-        ? spawn([pm, ...args.map(quoteForCmd)].join(' '), {
-            cwd: root,
-            env: process.env,
-            shell: true,
-          })
-        : spawn(pm, [...args], { cwd: root, env: process.env });
-      let stdout = '';
-      let stderr = '';
+  const writeLine = (line: string): void => {
+    if (options.progress?.trace !== undefined) options.progress.trace(line);
+    else process.stderr.write(`${line}\n`);
+  };
+  const result = await new Promise<{
+    code: number | null;
+    stdout: string;
+    stderr: string;
+  }>((resolveRun, rejectRun) => {
+    const child = windows
+      ? spawn([pm, ...args.map(quoteForCmd)].join(' '), {
+          cwd: root,
+          env: process.env,
+          shell: true,
+        })
+      : spawn(pm, [...args], { cwd: root, env: process.env });
+    let stdout = '';
+    let stderr = '';
+    const outLines = verbose ? lineWriter(writeLine) : undefined;
+    const errLines = verbose ? lineWriter(writeLine) : undefined;
 
-      child.stdout?.on('data', (chunk: Buffer) => {
-        stdout += chunk.toString();
-      });
-      child.stderr?.on('data', (chunk: Buffer) => {
-        stderr += chunk.toString();
-      });
-      child.once('error', rejectRun);
-      child.once('close', (code) => resolveRun({ code, stdout, stderr }));
-    },
-  ).catch((error: unknown) => {
+    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+      stdout += chunk;
+      outLines?.write(chunk);
+    });
+    child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+      stderr += chunk;
+      errLines?.write(chunk);
+    });
+    child.once('error', rejectRun);
+    child.once('close', (code) => {
+      // A child that ends without a trailing newline still wrote a line.
+      outLines?.flush();
+      errLines?.flush();
+      resolveRun({ code, stdout, stderr });
+    });
+  }).catch((error: unknown) => {
     throw new BuilderError(
       'pm.missing',
       `cannot run \`${pm}\`: ${errorMessage(error)}; install it or pass --pm`,
@@ -278,6 +328,8 @@ export async function runPackageManager(
       `\`${command}\` ${status}` + (detail === '' ? '' : `:\n${detail}`),
     );
   }
+
+  return { stdout: result.stdout, stderr: result.stderr };
 }
 
 /**
@@ -294,17 +346,18 @@ async function rollback(
   pm: PackageManager,
   name: string,
   previous: PreviousDependency | undefined,
+  verbose?: boolean,
 ): Promise<string | undefined> {
   try {
     if (previous === undefined) {
-      await runPackageManager(root, pm, ['remove', name]);
+      await runPackageManager(root, pm, ['remove', name], { verbose });
       return undefined;
     }
 
     const args = ['add'];
     if (previous.section === 'devDependencies') args.push(devFlag(pm));
     args.push(`${name}@${previous.range}`);
-    await runPackageManager(root, pm, args);
+    await runPackageManager(root, pm, args, { verbose });
     return undefined;
   } catch (error) {
     return errorMessage(error);

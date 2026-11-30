@@ -50,6 +50,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import AdmZip from 'adm-zip';
 import { BuilderError } from '../errors.js';
+import type { ProgressReporter } from '../progress.js';
 import { isSymlinkEntry } from '../zip.js';
 
 /** The release repository every server build comes from. */
@@ -102,6 +103,8 @@ export interface DownloadOptions {
   base?: string;
   /** GitHub API root override, used only to resolve `latest`. */
   apiBase?: string;
+  /** Optional reporter for tag resolution, per-platform bytes, unpack and install. */
+  onProgress?: ProgressReporter;
 }
 
 /**
@@ -115,6 +118,7 @@ export interface DownloadOptions {
  * `server.integrity`, `server.extract`.
  */
 export async function downloadServer(opts: DownloadOptions): Promise<void> {
+  const progress = opts.onProgress;
   const platforms = [...new Set(opts.platforms)];
   if (platforms.length === 0) {
     throw new BuilderError(
@@ -124,18 +128,26 @@ export async function downloadServer(opts: DownloadOptions): Promise<void> {
     );
   }
 
-  // A crashed earlier run may have left a tree moved aside or a staging
-  // directory behind. Sweeping before anything else keeps that debris from
-  // accumulating and, more importantly, from hiding a build under a
-  // `.previous-*` name where no later run would look.
-  await sweepStaleTrees(join(opts.workDir, 'mp'));
+  try {
+    // A crashed earlier run may have left a tree moved aside or a staging
+    // directory behind. Sweeping before anything else keeps that debris from
+    // accumulating and, more importantly, from hiding a build under a
+    // `.previous-*` name where no later run would look.
+    await sweepStaleTrees(join(opts.workDir, 'mp'));
 
-  const apiBase = trimTrailingSlash(opts.apiBase ?? GITHUB_API);
-  const tag = await resolveTag(opts.version, apiBase);
-  const base = trimTrailingSlash(opts.base ?? process.env[BASE_ENV] ?? GITHUB_DOWNLOAD);
+    progress?.stage('resolving server release');
+    const apiBase = trimTrailingSlash(opts.apiBase ?? GITHUB_API);
+    const tag = await resolveTag(opts.version, apiBase);
+    const base = trimTrailingSlash(opts.base ?? process.env[BASE_ENV] ?? GITHUB_DOWNLOAD);
+    progress?.stage(`resolved server release ${tag}`);
 
-  for (const platform of platforms) {
-    await downloadPlatform(opts.workDir, platform, tag, base);
+    for (const platform of platforms) {
+      await downloadPlatform(opts.workDir, platform, tag, base, progress);
+    }
+  } catch (error) {
+    // End a live line before the caller prints the failure over it.
+    progress?.fail();
+    throw error;
   }
 }
 
@@ -229,6 +241,7 @@ async function downloadPlatform(
   platform: ServerPlatform,
   tag: string,
   base: string,
+  progress?: ProgressReporter,
 ): Promise<void> {
   const mpRoot = join(workDir, 'mp');
   await mkdir(mpRoot, { recursive: true });
@@ -240,15 +253,23 @@ async function downloadPlatform(
     const payload = join(staging, 'payload');
     await mkdir(payload, { recursive: true });
 
+    progress?.stage(`downloading ${platform} server build ${tag}`);
     await fetchArchive(
       `${base}/${encodeURIComponent(tag)}/${encodeURIComponent(asset)}`,
       archive,
       platform,
       tag,
+      progress,
     );
+    progress?.done(`downloaded ${platform} server build ${tag}`);
+
+    progress?.stage(`unpacking ${platform} server build ${tag}`);
     extractArchive(archive, payload, platform, tag);
+
+    progress?.stage(`installing ${platform} server build ${tag}`);
     await finishBuild(payload, platform, tag);
     await replaceTree(payload, serverDir(workDir, platform), mpRoot);
+    progress?.done(`installed ${platform} server build ${tag}`);
   } finally {
     await rm(staging, { recursive: true, force: true });
   }
@@ -272,6 +293,7 @@ async function fetchArchive(
   file: string,
   platform: ServerPlatform,
   tag: string,
+  progress?: ProgressReporter,
 ): Promise<void> {
   const label = `the ${platform} server build ${tag}`;
   let response: Response;
@@ -298,6 +320,8 @@ async function fetchArchive(
   }
 
   const declared = declaredLength(response);
+  if (declared !== undefined) progress?.update({ received: 0, total: declared });
+
   let received = 0;
   try {
     await pipeline(
@@ -305,6 +329,7 @@ async function fetchArchive(
       new Transform({
         transform(chunk: Buffer, _encoding, callback) {
           received += chunk.length;
+          progress?.update({ received, total: declared });
           callback(null, chunk);
         },
       }),

@@ -1,6 +1,9 @@
 packages:
   - "addons/*"
   - "addons/*/browser"
+  - "addons/*/client"
+  - "addons/*/server"
+  - "addons/*/shared"
 
 allowBuilds:
   esbuild: true

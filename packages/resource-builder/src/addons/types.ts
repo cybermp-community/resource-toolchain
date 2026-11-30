@@ -10,6 +10,12 @@
 /** Where an addon was found. */
 export type AddonSource = 'local' | 'npm' | 'release' | 'builtin';
 
+/** Every realm directory a source addon may ship, in layout-check order. */
+export const ADDON_REALMS = ['client', 'server', 'shared', 'browser'] as const;
+
+/** One realm directory of a source addon. */
+export type AddonRealm = (typeof ADDON_REALMS)[number];
+
 /**
  * How an addon is installed: `source` addons are built from their sources,
  * `prebuilt` addons are copied as they are.

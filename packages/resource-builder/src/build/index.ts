@@ -36,6 +36,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { chmod, cp, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
+import { assertRealmPackages } from '../addons/layout.js';
 import {
   claimOwnedDir,
   cleanOwnedDirs,
@@ -46,6 +47,7 @@ import {
 import type { ResolvedAddon } from '../addons/types.js';
 import type { ProjectConfig } from '../config.js';
 import { BuilderError } from '../errors.js';
+import type { ProgressReporter } from '../progress.js';
 import { resolveProject } from '../project.js';
 import {
   buildRedscripts,
@@ -81,6 +83,10 @@ export interface BuildOptions {
   noBrowser?: boolean;
   /** Skip the redscripts stage — no compile, no `final_redscripts` in the list. */
   noRedscripts?: boolean;
+  /** Optional reporter for resolution, per-addon stages, redscripts and server.toml. */
+  progress?: ProgressReporter;
+  /** Stream local addons' browser build command output to stderr. */
+  verbose?: boolean;
 }
 
 /** What one build did, for the CLI to print and for callers to inspect. */
@@ -108,7 +114,22 @@ export async function buildProject(
   root: string,
   options: BuildOptions = {},
 ): Promise<BuildReport> {
+  try {
+    return await runBuildProject(root, options);
+  } catch (error) {
+    // A library embedder may hold a live line open; end it before the error is
+    // printed. The CLI's own fail() is a no-op after this one.
+    options.progress?.fail();
+    throw error;
+  }
+}
+
+/** The build itself; {@link buildProject} frames a failure for the reporter. */
+async function runBuildProject(root: string, options: BuildOptions): Promise<BuildReport> {
+  const progress = options.progress;
+  progress?.stage('resolving project');
   const { config, addons, ordered } = await resolveProject(root);
+  progress?.stage(`resolved ${ordered.length} addons`);
 
   // A filter that names nothing is a bad invocation, not a build that quietly
   // did nothing: the user asked for one addon and would otherwise read
@@ -137,9 +158,12 @@ export async function buildProject(
 
   // A source manifest the build cannot honour — today a `shared_script`, which
   // no bundle produces — must fail before the cleanup stage, not after the
-  // dangling line has been materialized.
+  // dangling line has been materialized. The realm layout is checked first:
+  // a legacy single-package addon has no package to build into.
   for (const addon of selected) {
-    if (addon.kind === 'source') await assertSourceManifestSupported(addon);
+    if (addon.kind !== 'source') continue;
+    assertRealmPackages(addon);
+    await assertSourceManifestSupported(addon);
   }
 
   const registryPath = join(config.workDir, REGISTRY_FILENAME);
@@ -175,11 +199,17 @@ export async function buildProject(
     // ones. The materialized copy owns the directory (so a rebuild replaces it),
     // and the build writes the client/server/browser artifacts into it afterwards.
     const overrides = config.addons.overrides;
-    for (const addon of selected) {
+    const total = selected.length;
+    for (const [index, addon] of selected.entries()) {
+      const label = `[${index + 1}/${total}] ${addon.name}`;
+      progress?.stage(`${label}: materialize`);
       await materializeAddon(addon, config.resourcesDir, registryPath, overrides[addon.name]);
       if (addon.kind === 'source') {
         await buildLocalAddon(addon, config.resourcesDir, config, {
           noBrowser: options.noBrowser,
+          progress,
+          verbose: options.verbose,
+          label,
         });
       }
     }
@@ -196,11 +226,14 @@ export async function buildProject(
   // only a subset; it must not drop the addons it left alone from the server's
   // load order.
   const resources = plannedResources(config, ordered, options);
+  progress?.stage('writing server.toml');
   await writeServerToml(config.root, resources);
 
   // Stage 8: record the resolved addons for reproducibility and diagnostics —
   // the whole ordered list, not just the subset this run rebuilt.
   await writeAddonsJson(config.workDir, ordered);
+
+  progress?.done(`built ${selected.length} resource${selected.length === 1 ? '' : 's'}`);
 
   return { root: config.root, resources, addons: selected };
 }
@@ -323,13 +356,18 @@ async function buildFinalRedscripts(
   registryPath: string,
 ): Promise<void> {
   const settings = config.redscripts;
+  const progress = options.progress;
 
   if (options.noRedscripts === true) {
+    progress?.stage('redscripts: skipped');
     await dropOwnedDir(registryPath, config.resourcesDir, settings.output, 'redscripts');
     return;
   }
 
   const sources = collectRedscripts(addons);
+  progress?.stage(
+    `redscripts: ${sources.length} ${sources.length === 1 ? 'source' : 'sources'}`,
+  );
 
   if (!settings.enabled) {
     if (sources.length > 0) {
@@ -365,6 +403,7 @@ async function buildFinalRedscripts(
           workDir: config.workDir,
           version: settings.compilerVersion,
           platform,
+          progress,
         });
 
   await buildRedscripts({
@@ -374,6 +413,10 @@ async function buildFinalRedscripts(
     compiler,
     workDir: config.workDir,
   });
+
+  progress?.done(
+    `compiled ${compiled.length} ${compiled.length === 1 ? 'redscript source' : 'redscript sources'}`,
+  );
 }
 
 /**

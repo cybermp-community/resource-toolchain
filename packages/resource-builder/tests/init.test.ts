@@ -113,7 +113,27 @@ it('names the project after the directory it scaffolds into', async () => {
   expect(manifest['name']).toBe('night-city');
   // The package manager is asked for its version instead of guessing a pin.
   expect(manifest['packageManager']).toBe('pnpm@12.15.0');
-  expect(readJson(join(dir, 'addons/gamemode/package.json'))['name']).toBe('@night-city/gamemode');
+  // The example addon follows the same unscoped naming rule as `create addon`:
+  // `<project>-<addon>` for the root and `<project>-<addon>-<realm>` per realm.
+  expect(readJson(join(dir, 'addons/gamemode/package.json'))['name']).toBe(
+    'night-city-gamemode',
+  );
+  expect(readJson(join(dir, 'addons/gamemode/client/package.json'))['name']).toBe(
+    'night-city-gamemode-client',
+  );
+  expect(readJson(join(dir, 'addons/gamemode/server/package.json'))['name']).toBe(
+    'night-city-gamemode-server',
+  );
+  expect(readJson(join(dir, 'addons/gamemode/shared/package.json'))['name']).toBe(
+    'night-city-gamemode-shared',
+  );
+  expect(readJson(join(dir, 'addons/gamemode/browser/package.json'))['name']).toBe(
+    'night-city-gamemode-browser',
+  );
+  // A realm's source imports the shared package by the same generated name.
+  expect(read(dir, 'addons/gamemode/client/src/index.ts')).toContain(
+    "from 'night-city-gamemode-shared'",
+  );
 });
 
 it('refuses to write into a non-empty directory', async () => {
@@ -139,13 +159,34 @@ it('scaffolds into a non-empty directory with --force', async () => {
   expect(existsSync(join(dir, 'server.toml'))).toBe(true);
 });
 
+/** The workspace globs a realm-package project lists. */
+const WORKSPACES = [
+  'addons/*',
+  'addons/*/browser',
+  'addons/*/client',
+  'addons/*/server',
+  'addons/*/shared',
+];
+
+/** A file in the scaffolded project. */
+function read(dir: string, path: string): string {
+  return readFileSync(join(dir, path), 'utf8');
+}
+
 it('scaffolds a project that passes cybermp check', async () => {
   const dir = target('checked');
   await initProject({ dir, install: false });
 
+  // The template itself ships the realm packages: no fixture may repair it.
   const result = await checkProject(dir);
-  expect(result.issues).toEqual([]);
   expect(result.ok).toBe(true);
+  expect(result.issues.filter((issue) => issue.level === 'error')).toEqual([]);
+  // No layout finding comes back from the template's real addon tree.
+  expect(result.issues.filter((issue) => issue.code === 'layout.legacy')).toEqual([]);
+  // The addon validator walks `file = ["./browser/**/*"]`; directories matched
+  // by a broad glob are containers, not shipped files, so the check is silent
+  // when the same glob also matches real files.
+  expect(result.issues).toEqual([]);
 });
 
 it('treats `.` as the current directory', async () => {
@@ -162,7 +203,7 @@ it('scaffolds for bun with --pm and detects it from the lockfile', async () => {
 
   const manifest = readJson(join(dir, 'package.json'));
   expect(manifest['packageManager']).toBe('bun@1.2.22');
-  expect(manifest['workspaces']).toEqual(['addons/*', 'addons/*/browser']);
+  expect(manifest['workspaces']).toEqual(WORKSPACES);
   expect(existsSync(join(dir, 'pnpm-workspace.yaml'))).toBe(false);
 
   const locked = target('bun-locked');
@@ -177,7 +218,7 @@ it('honours --pm and writes the workspace where pnpm would not', async () => {
 
   const manifest = readJson(join(dir, 'package.json'));
   expect(manifest['packageManager']).toBe('yarn@1.22.22');
-  expect(manifest['workspaces']).toEqual(['addons/*', 'addons/*/browser']);
+  expect(manifest['workspaces']).toEqual(WORKSPACES);
   expect(existsSync(join(dir, 'pnpm-workspace.yaml'))).toBe(false);
 });
 
@@ -203,14 +244,21 @@ it('writes an example addon with a cybermp marker and build settings', async () 
   const dir = target('marker');
   await initProject({ dir, install: false });
 
-  const marker = readJson(join(dir, 'addons/gamemode/package.json'))['cybermp'] as Record<
-    string,
-    Record<string, Record<string, string>>
-  >;
+  const addon = readJson(join(dir, 'addons/gamemode/package.json'));
+  const marker = addon['cybermp'] as Record<string, Record<string, Record<string, string>>>;
   expect(marker['resource']).toBe('gamemode');
   expect(marker['build']?.['client']?.['entry']).toBe('client/src/index.ts');
   expect(marker['build']?.['server']?.['entry']).toBe('server/src/index.ts');
-  expect(marker['build']?.['browser']?.['dist']).toBe('dist');
+  // The root is the marker plus a description: no browser build key (the
+  // browser is a package the layout check discovers from its directory), no
+  // dependencies, no scripts and no type packages.
+  expect(addon['description']).toBe(
+    'Example CyberMP addon: client, server and shared realm packages with a browser page.',
+  );
+  expect(Object.keys(marker['build'] ?? {}).sort()).toEqual(['client', 'server']);
+  expect(addon['dependencies']).toBeUndefined();
+  expect(addon['devDependencies']).toBeUndefined();
+  expect(addon['scripts']).toBeUndefined();
 });
 
 it('pins the official set by default', async () => {
@@ -220,26 +268,28 @@ it('pins the official set by default', async () => {
   const table = readJson(TYPES_JSON) as Record<string, Record<string, string>>;
   const official = table['official'] as Record<string, string>;
 
-  const addon = readJson(join(dir, 'addons/gamemode/package.json'))['devDependencies'] as Record<
-    string,
-    string
-  >;
+  const client = readJson(join(dir, 'addons/gamemode/client/package.json'))[
+    'devDependencies'
+  ] as Record<string, string>;
+  const server = readJson(join(dir, 'addons/gamemode/server/package.json'))[
+    'devDependencies'
+  ] as Record<string, string>;
   const browser = readJson(join(dir, 'addons/gamemode/browser/package.json'))[
     'devDependencies'
   ] as Record<string, string>;
 
-  expect(addon['@cybermp/client-types']).toBe(`^${official['client-types']}`);
-  expect(addon['@cybermp/server-types']).toBe(`^${official['server-types']}`);
+  expect(client['@cybermp/client-types']).toBe(`^${official['client-types']}`);
+  expect(server['@cybermp/server-types']).toBe(`^${official['server-types']}`);
   expect(browser['@cybermp/browser-types']).toBe(`^${official['browser-types']}`);
-  expect(addon['@cybermp-community/client-types']).toBeUndefined();
-  expect(addon['@cybermp-community/server-types']).toBeUndefined();
+  expect(client['@cybermp-community/client-types']).toBeUndefined();
+  expect(server['@cybermp-community/server-types']).toBeUndefined();
   expect(browser['@cybermp-community/browser-types']).toBeUndefined();
 
   // The global declaration imports exactly the package that was pinned.
-  expect(readFileSync(join(dir, 'addons/gamemode/client/src/global.d.ts'), 'utf8')).toContain(
+  expect(read(dir, 'addons/gamemode/client/src/global.d.ts')).toContain(
     "from '@cybermp/client-types'",
   );
-  expect(readFileSync(join(dir, 'addons/gamemode/server/src/global.d.ts'), 'utf8')).toContain(
+  expect(read(dir, 'addons/gamemode/server/src/global.d.ts')).toContain(
     "from '@cybermp/server-types'",
   );
 });
@@ -259,20 +309,25 @@ it('pins one set for every realm with --types', async () => {
 
   const table = readJson(TYPES_JSON) as Record<string, Record<string, string>>;
   const official = table['official'] as Record<string, string>;
-  const addon = readJson(join(dir, 'addons/gamemode/package.json'))['devDependencies'] as Record<
-    string,
-    string
-  >;
+  const client = readJson(join(dir, 'addons/gamemode/client/package.json'))[
+    'devDependencies'
+  ] as Record<string, string>;
+  const server = readJson(join(dir, 'addons/gamemode/server/package.json'))[
+    'devDependencies'
+  ] as Record<string, string>;
   const browser = readJson(join(dir, 'addons/gamemode/browser/package.json'))[
     'devDependencies'
   ] as Record<string, string>;
 
-  expect(addon['@cybermp/client-types']).toBe(`^${official['client-types']}`);
-  expect(addon['@cybermp/server-types']).toBe(`^${official['server-types']}`);
+  expect(client['@cybermp/client-types']).toBe(`^${official['client-types']}`);
+  expect(server['@cybermp/server-types']).toBe(`^${official['server-types']}`);
   expect(browser['@cybermp/browser-types']).toBe(`^${official['browser-types']}`);
   // Not a single community type package survives the official set.
-  expect(Object.keys(addon).some((name) => name.startsWith('@cybermp-community/'))).toBe(false);
-  expect(Object.keys(browser).some((name) => name.startsWith('@cybermp-community/'))).toBe(false);
+  for (const manifest of [client, server, browser]) {
+    expect(Object.keys(manifest).some((name) => name.startsWith('@cybermp-community/'))).toBe(
+      false,
+    );
+  }
 });
 
 it('refuses --types=community for a realm the gate blocked', async () => {
@@ -291,13 +346,269 @@ it('refuses --types=community for a realm the gate blocked', async () => {
   expect(existsSync(dir)).toBe(false);
 });
 
-it('extends the package base tsconfig', async () => {
+it('extends the package base tsconfig from every realm, not the root', async () => {
   const dir = target('tsconfig');
   await initProject({ dir, install: false });
 
-  const tsconfig = readJson(join(dir, 'tsconfig.json'));
-  expect(tsconfig['extends']).toBe('@cybermp-community/resource-builder/tsconfig.base.json');
+  for (const realm of ['client', 'server', 'shared']) {
+    const tsconfig = readJson(join(dir, `addons/gamemode/${realm}/tsconfig.json`));
+    expect(tsconfig['extends']).toBe('@cybermp-community/resource-builder/tsconfig.base.json');
+  }
+  // The root tsconfig described the old single-package layout; a realm package
+  // owns its config now.
+  expect(existsSync(join(dir, 'tsconfig.json'))).toBe(false);
+  expect(existsSync(join(dir, 'addons/gamemode/tsconfig.json'))).toBe(false);
   expect(existsSync(fileURLToPath(new URL('../tsconfig.base.json', import.meta.url)))).toBe(true);
+});
+
+it('renders the full core block', async () => {
+  const dir = target('core-block');
+  await initProject({ dir, install: false });
+  const toml = read(dir, 'server.toml');
+
+  expect(toml).toContain('[core.overrides]');
+  expect(toml).toContain('disable_no_combat = true');
+  expect(toml).toContain('ArchiveXL');
+  expect(toml).toContain('default_gameplay_restrictions = true');
+  expect(toml).toContain('disable_player_inventory_encumbrance = true');
+  expect(toml).toContain('disable_no_combat = true');
+});
+
+it('renders dev and prod, not run', async () => {
+  const dir = target('scripts');
+  await initProject({ dir, install: false });
+  const pkg = readJson(join(dir, 'package.json'));
+  const scripts = pkg['scripts'] as Record<string, string>;
+
+  expect(scripts['dev']).toBe('cybermp run');
+  expect(scripts['prod']).toBe('cybermp run --prod');
+  expect(scripts['run']).toBeUndefined();
+  for (const script of ['build', 'check', 'download', 'lint']) {
+    expect(scripts[script]).toBeDefined();
+  }
+});
+
+it('keeps only biome and the builder at the project root', async () => {
+  const dir = target('root-deps');
+  await initProject({ dir, install: false });
+
+  const devDependencies = readJson(join(dir, 'package.json'))['devDependencies'] as Record<
+    string,
+    string
+  >;
+  expect(Object.keys(devDependencies).sort()).toEqual([
+    '@biomejs/biome',
+    '@cybermp-community/resource-builder',
+  ]);
+});
+
+it('scaffolds a realm package with its own toolchain', async () => {
+  const dir = target('realm-packages');
+  await initProject({ dir, install: false });
+
+  const client = readJson(join(dir, 'addons/gamemode/client/package.json'));
+  const server = readJson(join(dir, 'addons/gamemode/server/package.json'));
+  const shared = readJson(join(dir, 'addons/gamemode/shared/package.json'));
+
+  expect(client['name']).toBe('realm-packages-gamemode-client');
+  expect(server['name']).toBe('realm-packages-gamemode-server');
+  expect(shared['name']).toBe('realm-packages-gamemode-shared');
+
+  expect(shared['main']).toBe('./src/index.ts');
+  expect(shared['types']).toBe('./src/index.ts');
+
+  for (const manifest of [client, server, shared]) {
+    expect(manifest['private']).toBe(true);
+    expect(manifest['type']).toBe('module');
+    expect((manifest['scripts'] as Record<string, string>)['typecheck']).toBe('tsc --noEmit');
+    expect((manifest['devDependencies'] as Record<string, string>)['typescript']).toBeDefined();
+  }
+  expect((server['devDependencies'] as Record<string, string>)['@types/node']).toBeDefined();
+  expect((client['devDependencies'] as Record<string, string>)['@types/node']).toBeUndefined();
+  expect((shared['devDependencies'] as Record<string, string>)['@types/node']).toBeUndefined();
+});
+
+it('links the shared package with the manager workspace spec', async () => {
+  const specs: ReadonlyArray<readonly [string, string]> = [
+    ['pnpm', 'workspace:*'],
+    ['bun', 'workspace:*'],
+    ['npm', '*'],
+    ['yarn', '*'],
+  ];
+
+  for (const [pm, spec] of specs) {
+    const dir = target(`shared-spec-${pm}`);
+    await initProject({ dir, install: false, pm });
+
+    for (const realm of ['client', 'server']) {
+      const dependencies = readJson(join(dir, `addons/gamemode/${realm}/package.json`))[
+        'dependencies'
+      ] as Record<string, string>;
+      expect(dependencies[`shared-spec-${pm}-gamemode-shared`]).toBe(spec);
+    }
+  }
+});
+
+it('renders the recursive typecheck script the manager understands', async () => {
+  const forms: ReadonlyArray<readonly [string, string]> = [
+    ['pnpm', 'pnpm -r --if-present run typecheck'],
+    ['npm', 'npm run typecheck --workspaces --if-present'],
+    ['bun', "bun run --filter '*' typecheck"],
+    ['yarn', 'yarn workspaces run typecheck'],
+  ];
+
+  for (const [pm, form] of forms) {
+    const dir = target(`typecheck-${pm}`);
+    await initProject({ dir, install: false, pm });
+    const scripts = readJson(join(dir, 'package.json'))['scripts'] as Record<string, string>;
+    expect(scripts['typecheck']).toBe(form);
+  }
+});
+
+it('picks the yarn typecheck form from the major init pins', async () => {
+  const classic = target('yarn-classic');
+  await initProject({ dir: classic, install: false, pm: 'yarn' });
+  const classicScripts = readJson(join(classic, 'package.json'))['scripts'] as Record<
+    string,
+    string
+  >;
+  expect(classicScripts['typecheck']).toBe('yarn workspaces run typecheck');
+
+  // Berry is a different manager: the fake on PATH decides the major init pins.
+  const berryBin = join(TEMP, 'bin-berry');
+  writeFakeBinary(berryBin, 'yarn', fakePackageManager('yarn', '4.9.1'));
+  const restore = prependToPath(berryBin);
+  try {
+    const berry = target('yarn-berry');
+    await initProject({ dir: berry, install: false, pm: 'yarn' });
+    const manifest = readJson(join(berry, 'package.json'));
+    expect(manifest['packageManager']).toBe('yarn@4.9.1');
+    expect((manifest['scripts'] as Record<string, string>)['typecheck']).toBe(
+      'yarn workspaces foreach -A run typecheck',
+    );
+  } finally {
+    restore();
+  }
+});
+
+it('lists every workspace glob where the manager reads it', async () => {
+  const pnpmDir = target('workspaces-pnpm');
+  await initProject({ dir: pnpmDir, install: false });
+
+  const yaml = read(pnpmDir, 'pnpm-workspace.yaml');
+  for (const pattern of WORKSPACES) {
+    expect(yaml).toContain(`- "${pattern}"`);
+  }
+  expect(yaml).toContain('allowBuilds:');
+  expect(readJson(join(pnpmDir, 'package.json'))['workspaces']).toBeUndefined();
+
+  const npmDir = target('workspaces-npm');
+  await initProject({ dir: npmDir, install: false, pm: 'npm' });
+  expect(readJson(join(npmDir, 'package.json'))['workspaces']).toEqual(WORKSPACES);
+  expect(existsSync(join(npmDir, 'pnpm-workspace.yaml'))).toBe(false);
+});
+
+it('materializes the chosen browser flavor and CEF manifest lines', async () => {
+  const dir = target('browser-vue');
+  await initProject({ dir, install: false, browser: 'vue' });
+
+  const browser = readJson(join(dir, 'addons/gamemode/browser/package.json'));
+  expect(read(dir, 'addons/gamemode/browser/package.json')).toContain('"vue"');
+  expect(browser['name']).toBe('browser-vue-gamemode-browser');
+
+  const manifest = read(dir, 'addons/gamemode/resource.toml');
+  expect(manifest).toContain('cef_url = "./browser/index.html"');
+  expect(manifest).toContain('file = ["./browser/**/*", "./assets/**/*"]');
+});
+
+it('ships the REDscript example and wires it into the client', async () => {
+  const dir = target('reds');
+  await initProject({ dir, install: false });
+
+  const reds = read(dir, 'addons/gamemode/assets/reds/TestReds.reds');
+  expect(reds).toContain('public class TestReds');
+
+  const client = read(dir, 'addons/gamemode/client/src/index.ts');
+  expect(client).toContain('mp.game.onGameLoaded');
+  expect(client).toContain('mp.game?.TestReds?.Hello?.()');
+  expect(client).not.toContain('resourceStart');
+});
+
+it('replaces the previous flavor on a --force scaffold', async () => {
+  const dir = target('browser-switch');
+  const browserDir = join(dir, 'addons/gamemode/browser');
+  await initProject({ dir, install: false, browser: 'vue' });
+  expect(existsSync(join(browserDir, 'src/App.vue'))).toBe(true);
+
+  await initProject({ dir, install: false, browser: 'react', force: true });
+
+  // The stale flavor is gone, not left beside the new one.
+  expect(existsSync(join(browserDir, 'src/App.vue'))).toBe(false);
+  expect(existsSync(join(browserDir, 'src/App.tsx'))).toBe(true);
+
+  const browser = readJson(join(browserDir, 'package.json'));
+  expect(browser['name']).toBe('browser-switch-gamemode-browser');
+  expect((browser['scripts'] as Record<string, string>)['typecheck']).toBe('tsc --noEmit');
+  expect((browser['dependencies'] as Record<string, string>)['react']).toBeDefined();
+  expect(
+    (browser['devDependencies'] as Record<string, string>)['@vitejs/plugin-react'],
+  ).toBeDefined();
+});
+
+it('defaults to the html browser flavor', async () => {
+  const dir = target('browser-default');
+  await initProject({ dir, install: false });
+
+  const browser = readJson(join(dir, 'addons/gamemode/browser/package.json'));
+  expect(browser['name']).toBe('browser-default-gamemode-browser');
+  // Vanilla TypeScript: no framework dependency.
+  expect(browser['dependencies']).toBeUndefined();
+  expect(read(dir, 'addons/gamemode/resource.toml')).toContain('cef_url');
+});
+
+it('omits the browser realm with --no-browser', async () => {
+  const dir = target('browser-none');
+  await initProject({ dir, install: false, browser: false });
+
+  expect(existsSync(join(dir, 'addons/gamemode/browser'))).toBe(false);
+  const manifest = read(dir, 'addons/gamemode/resource.toml');
+  expect(manifest).not.toContain('cef_url');
+  expect(manifest).not.toContain('./browser/**/*');
+  // The REDscript example still ships without a browser realm.
+  expect(manifest).toContain('file = ["./assets/**/*"]');
+  // The remaining realms still pass the layout check.
+  const result = await checkProject(dir);
+  expect(result.issues).toEqual([]);
+});
+
+it('ignores every generated directory in biome', async () => {
+  const dir = target('biome');
+  await initProject({ dir, install: false });
+
+  const config = readJson(join(dir, 'biome.json'));
+  const files = config['files'] as Record<string, unknown>;
+  expect(files['includes']).toEqual([
+    '**',
+    '!**/resources',
+    '!**/.cybermp',
+    '!**/dist',
+    '!**/logs',
+    '!**/crashdumps',
+    '!**/cache',
+    '!**/mp',
+  ]);
+});
+
+it('drops the lint wiring with --no-lint', async () => {
+  const dir = target('no-lint');
+  await initProject({ dir, install: false, lint: false });
+
+  expect(existsSync(join(dir, 'biome.json'))).toBe(false);
+  const pkg = readJson(join(dir, 'package.json'));
+  expect((pkg['scripts'] as Record<string, string>)['lint']).toBeUndefined();
+  expect(
+    (pkg['devDependencies'] as Record<string, string>)['@biomejs/biome'],
+  ).toBeUndefined();
 });
 
 it('installs dependencies with the detected package manager', async () => {

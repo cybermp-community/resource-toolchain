@@ -38,10 +38,12 @@
     "schema",
     "templates",
     "tsconfig.base.json",
-    "LICENSE"
+    "LICENSE",
+    "README.md",
+    "README.ru.md"
   ],
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.13.0 <23 || >=23.5.0"
   },
   "publishConfig": {
     "access": "public"
@@ -60,6 +62,7 @@
   },
   "dependencies": {
     "@cybermp-community/addon": "workspace:^",
+    "@inquirer/prompts": "^8.8.1",
     "adm-zip": "^0.6.1",
     "esbuild": "^0.28.2",
     "smol-toml": "^1.9.1",

@@ -13,11 +13,14 @@
  *
  * Output contract, because CI reads it:
  *
- * - `build` prints its one-line summary on stdout, nothing else;
+ * - `build` prints its one-line summary on stdout, nothing else; progress
+ *   (`--progress`, `--quiet`) is written to stderr only, so a redirected
+ *   stdout stays exactly one line;
  * - `check` prints every issue on stderr as `<level> <code> <path>: <message>`
  *   and its one-line summary on stdout, so stderr stays pure diagnostics;
  * - exit `0` success (check: no errors), `1` validation or build failure,
- *   `2` usage error.
+ *   `2` usage error, `130` a prompt was cancelled with Ctrl+C (nothing was
+ *   written).
  */
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -34,7 +37,23 @@ import {
 } from './commands/addons.js';
 import { ADDON_REALMS, type AddonRealm, createAddon } from './commands/create.js';
 import { initNextSteps, initProject } from './commands/init.js';
+import { packAddon } from './commands/pack.js';
 import { BuilderError } from './errors.js';
+import {
+  createInquirerPrompter,
+  isPromptCancel,
+  resolveCreateAnswers,
+  resolveInitAnswers,
+  type CreateAnswers,
+} from './prompts.js';
+import {
+  createProgress,
+  isProgressMode,
+  PROGRESS_MODES,
+  type ProgressMode,
+  type ProgressReporter,
+} from './progress.js';
+import { BROWSER_FLAVORS, type BrowserFlavor } from './scaffold/browser.js';
 import { TYPES_MODES, type TypesMode } from './scaffold/types.js';
 import { loadConfig } from './config.js';
 import {
@@ -52,12 +71,14 @@ const EXIT_OK = 0;
 const EXIT_INVALID = 1;
 /** Bad invocation: unknown command, unknown option, surplus argument. */
 const EXIT_USAGE = 2;
+/** The prompt was cancelled with Ctrl+C before anything was written. */
+const EXIT_INTERRUPTED = 130;
 
 const USAGE = `cybermp: scaffold, build and check a CyberMP project
 
 Usage:
-  cybermp init [dir] [--template=<name>] [--types=<community|official>] [--pm=<pm>] [--no-install] [--no-lint] [--force]
-  cybermp create addon <name> [dir] [--realms=<client,server,shared,browser>] [--shared] [--types=<community|official|none>] [--no-install] [--pm=<pm>]
+  cybermp init [dir] [--template=<name>] [--types=<community|official>] [--pm=<pm>] [--browser=<html|react|vue|svelte>|--no-browser] [--no-install] [--no-lint] [--force]
+  cybermp create addon <name> [dir] [--realms=<client,server,shared,browser>] [--shared] [--browser=<html|react|vue|svelte>] [--types=<community|official|none>] [--no-install] [--pm=<pm>]
   cybermp build [dir] [--filter=<resource>] [--no-browser] [--no-redscripts]
   cybermp check [dir] [--no-redscripts]
   cybermp add <spec> [dir] [--first|--before=<name>|--after=<name>] [--asset=<name|glob>] [--copy] [--pm=<pm>]
@@ -67,6 +88,7 @@ Usage:
   cybermp update [name] [dir] [--to=<tag>]
   cybermp download [dir] [--platform=<win|linux>] [--version=<tag>] [--latest]
   cybermp run [dir] [--prod]
+  cybermp pack <name> [dir] [--out=<dir>] [--name=<package>] [--tarball] [--dry-run]
 
 Commands:
   init [dir]   Scaffold a project from the template shipped with this package
@@ -74,8 +96,9 @@ Commands:
                print the next steps.
   create addon <name> [dir]
                Scaffold a local addon at addons/<name> in an existing project:
-               the package marker, resource.toml, the realms named by --realms
-               and the type packages pinned in the package's type table.
+               the package marker, resource.toml and one workspace package per
+               realm named by --realms, each with its own tsconfig, scripts and
+               type packages pinned in the package's type table.
   build [dir]  Resolve, build and materialize the project, then rewrite
                server.toml and write .addons.json.
   check [dir]  Validate the project: compare server.toml with the order a
@@ -94,6 +117,15 @@ Commands:
   download     Fetch the CyberMP server binaries for server.platforms into
                workDir/mp/<platform>.
   run          Start the downloaded server with the project as its cwd.
+  pack <name>  Build one local source addon into a staged prebuilt package
+               directory (default <workDir>/pack/<name>): every file
+               resource.toml references, client/server bundles, the browser
+               page and a distribution package.json validated as prebuilt.
+               The staged directory is not verified for publication: npm can
+               omit a file the manifest names. Pass --tarball to also build
+               and verify the archive, the verified artifact to publish.
+               --dry-run prints that package.json and the file list and writes
+               no package (the browser build still runs).
 
 Options:
   --template=<name>    Project template to render (init; default: project-default).
@@ -107,9 +139,18 @@ Options:
                        subset of client, server, shared, browser; default
                        client,server.
   --shared             Include the shared realm (create).
-  --force              Scaffold into a non-empty directory (init).
+  --browser=<flavor>   Browser page flavor (init, create): html, react, vue or
+                       svelte. Implies the browser realm; default html, or the
+                       existing flavor on an init refresh.
+  --force              Scaffold into a non-empty directory (init); files the
+                       template does not name are kept.
+  --yes                Accept every default without prompting; accepted by
+                       every command.
+  --no-input           Never prompt; a missing required value is a usage error.
+                       Accepted by every command.
   --filter=<resource>  Build only the named resource.
-  --no-browser         Skip the browser (CEF) build of local addons.
+  --no-browser         Leave the browser realm out (init), or skip the browser
+                       (CEF) build of local addons (build).
   --no-redscripts      Skip final_redscripts: build leaves it out, check accepts
                        a list without it.
   --first              Insert the addon first in addons.order.
@@ -123,12 +164,30 @@ Options:
   --version=<tag>      Server release tag to download (download).
   --latest             Download the latest server release (download).
   --prod               Start the server with NODE_ENV=production (run).
+  --out=<dir>          Destination directory for \`pack\` (default:
+                       <workDir>/pack/<name>).
+  --name=<package>     npm name of the packed package (pack; default: the name
+                       of the addon's own package.json).
+  --tarball            Also run \`<pm> pack\` in the packed directory, compare
+                       the real archive with the staged files and report it as
+                       the verified artifact to publish (pack). Without it the
+                       directory is staged only, not verified for publication.
+  --dry-run            Print the file list and distribution package.json (pack);
+                       no package is written, but the browser build still runs.
+  --progress=<mode>    Progress on stderr: auto (a live line on a terminal,
+                       silent otherwise), plain (milestone lines) or off.
+                       Default: auto. \`build\` and \`download\` report progress;
+                       \`check\` ignores the flags; the other commands accept
+                       them as no-ops.
+  --quiet              Same as \`--progress=off\`, with the same no-op rule.
+  --verbose            Stream package-manager and browser build output to stderr.
   -h, --help           Show this help.
 
 Exit codes:
   0  success (check: no errors)
   1  validation or build failure
   2  usage error
+  130 prompt cancelled with Ctrl+C (nothing was written)
 `;
 
 /** Parsed flags; `parseArgs` guarantees the shape of each entry. */
@@ -140,7 +199,12 @@ interface Flags {
   types?: string;
   realms?: string;
   shared?: boolean;
+  browser?: string;
   force?: boolean;
+  /** Accept every default without prompting. */
+  yes?: boolean;
+  /** Never prompt; a missing required value is a usage error. */
+  'no-input'?: boolean;
   filter?: string;
   'no-browser'?: boolean;
   'no-redscripts'?: boolean;
@@ -157,12 +221,44 @@ interface Flags {
   version?: string;
   latest?: boolean;
   prod?: boolean;
+  /** `pack` destination directory. */
+  out?: string;
+  /** `pack` package name override. */
+  name?: string;
+  /** Run the package manager's `pack` in the packed directory. */
+  tarball?: boolean;
+  /** Print what `pack` would ship, writing no package directory. */
+  'dry-run'?: boolean;
+  /** Progress rendering: `auto` (default), `plain` or `off`. */
+  progress?: string;
+  /** Shorthand for `--progress=off`. */
+  quiet?: boolean;
+  /** Stream the package manager's output to stderr. */
+  verbose?: boolean;
 }
+
+/** Flags every command accepts, whatever its own option set says. */
+const GLOBAL_FLAGS: ReadonlySet<keyof Flags> = new Set([
+  'yes',
+  'no-input',
+  'progress',
+  'quiet',
+  'verbose',
+]);
 
 /** Flags each command understands; anything else is a usage error. */
 const COMMAND_FLAGS: Record<string, ReadonlySet<keyof Flags>> = {
-  init: new Set(['template', 'types', 'pm', 'no-install', 'no-lint', 'force']),
-  create: new Set(['realms', 'shared', 'types', 'no-install', 'pm']),
+  init: new Set([
+    'template',
+    'types',
+    'pm',
+    'browser',
+    'no-browser',
+    'no-install',
+    'no-lint',
+    'force',
+  ]),
+  create: new Set(['realms', 'shared', 'browser', 'types', 'no-install', 'pm']),
   // `watch` is listed only so `runBuild` can refuse it with its own message;
   // it is not a build option and is not advertised in the usage block.
   build: new Set(['filter', 'no-browser', 'no-redscripts', 'watch']),
@@ -174,6 +270,7 @@ const COMMAND_FLAGS: Record<string, ReadonlySet<keyof Flags>> = {
   update: new Set(['to']),
   download: new Set(['platform', 'version', 'latest']),
   run: new Set(['prod']),
+  pack: new Set(['out', 'name', 'tarball', 'dry-run']),
 };
 
 async function main(): Promise<void> {
@@ -199,7 +296,7 @@ async function main(): Promise<void> {
   }
 
   const misplaced = (Object.keys(flags) as (keyof Flags)[]).find(
-    (flag) => !allowed.has(flag),
+    (flag) => !allowed.has(flag) && !GLOBAL_FLAGS.has(flag),
   );
   if (misplaced !== undefined) {
     usageError(`\`${command}\` does not take \`--${misplaced}\``);
@@ -213,6 +310,16 @@ async function main(): Promise<void> {
 
   if (flags.types !== undefined && !isTypesMode(flags.types)) {
     usageError(`\`--types=${flags.types}\` is not one of ${TYPES_MODES.join(', ')}`);
+    return;
+  }
+
+  if (flags.browser !== undefined && !isBrowserFlavor(flags.browser)) {
+    usageError(`\`--browser=${flags.browser}\` is not one of ${BROWSER_FLAVORS.join(', ')}`);
+    return;
+  }
+
+  if (flags.progress !== undefined && !isProgressMode(flags.progress)) {
+    usageError(`\`--progress=${flags.progress}\` is not one of ${PROGRESS_MODES.join(', ')}`);
     return;
   }
 
@@ -250,6 +357,9 @@ async function main(): Promise<void> {
     case 'run':
       await runServe(args, flags);
       return;
+    case 'pack':
+      await runPack(args, flags);
+      return;
   }
 }
 
@@ -274,15 +384,27 @@ async function runInit(args: string[], flags: Flags): Promise<void> {
     return;
   }
 
-  const report = await initProject({
-    dir: dir ?? '.',
-    template: flags.template,
-    pm: flags.pm,
-    install: flags['no-install'] !== true,
-    lint: flags['no-lint'] !== true,
-    types: typesMode(flags),
-    force: flags.force === true,
-  });
+  // Every value a flag supplied is kept; the resolver asks for the rest only
+  // when both standard streams are terminals and neither --yes nor --no-input
+  // is set. `--no-browser` beats a flavor, as it always has.
+  const answers = await resolveInitAnswers(
+    {
+      dir: dir ?? '.',
+      template: flags.template,
+      pm: packageManager(flags),
+      install: flags['no-install'] === true ? false : undefined,
+      lint: flags['no-lint'] === true ? false : undefined,
+      types: typesMode(flags),
+      browser: flags['no-browser'] === true ? false : browserFlavor(flags),
+      force: flags.force === true,
+      yes: flags.yes === true,
+      noInput: flags['no-input'] === true,
+      verbose: flags.verbose === true,
+    },
+    createInquirerPrompter(),
+  );
+
+  const report = await initProject(answers);
   process.stdout.write(initNextSteps(report));
 }
 
@@ -294,6 +416,7 @@ async function runInit(args: string[], flags: Flags): Promise<void> {
  * project), so the CLI maps its verdict instead of duplicating it.
  */
 const CREATE_USAGE_CODES: ReadonlySet<string> = new Set([
+  'create.bad-name',
   'create.reserved-name',
   'create.duplicate-name',
 ]);
@@ -302,8 +425,10 @@ const CREATE_USAGE_CODES: ReadonlySet<string> = new Set([
  * `create addon` — scaffold a local addon inside the project.
  *
  * The name is screened here as well as in {@link createAddon}, so a typo is a
- * usage error (exit 2) with the usage block rather than a project failure. The
- * realm list is only syntax-validated: `createAddon` owns the scaffold.
+ * usage error (exit 2) with the usage block rather than a project failure. A
+ * missing name is a usage error too unless a terminal is available, where the
+ * prompt asks for it. The realm list is only syntax-validated: `createAddon`
+ * owns the scaffold.
  */
 async function runCreate(args: string[], flags: Flags): Promise<void> {
   const [kind, name, dir, ...surplus] = args;
@@ -315,15 +440,11 @@ async function runCreate(args: string[], flags: Flags): Promise<void> {
     usageError(`\`create\` cannot create \`${kind}\`; only \`addon\` is supported`);
     return;
   }
-  if (name === undefined) {
-    usageError('`create addon` needs a name');
-    return;
-  }
   if (surplus.length > 0) {
     usageError('`create addon` takes a name and at most one directory');
     return;
   }
-  if (!RESOURCE_NAME_PATTERN.test(name)) {
+  if (name !== undefined && !RESOURCE_NAME_PATTERN.test(name)) {
     usageError(
       `\`${name}\` is not an addon name: use lowercase letters, digits, \`_\` and \`-\`, ` +
         'starting with a letter or digit',
@@ -334,17 +455,40 @@ async function runCreate(args: string[], flags: Flags): Promise<void> {
   const realms = flags.realms === undefined ? undefined : parseRealms(flags.realms);
   if (flags.realms !== undefined && realms === undefined) return;
 
+  // The name has no default: an interactive run asks for it, while --yes or a
+  // non-TTY run reports it as the usage error it is. Everything else resolves
+  // from the flags or its default.
+  let answers: CreateAnswers;
+  try {
+    answers = await resolveCreateAnswers(
+      {
+        dir: resolve(dir ?? process.cwd()),
+        name,
+        realms,
+        shared: flags.shared === true,
+        browser: browserFlavor(flags),
+        install: flags['no-install'] === true ? false : undefined,
+        types: typesMode(flags),
+        pm: packageManager(flags),
+        yes: flags.yes === true,
+        noInput: flags['no-input'] === true,
+        verbose: flags.verbose === true,
+      },
+      createInquirerPrompter(),
+    );
+  } catch (error) {
+    // A missing, reserved or already-used name is a bad invocation: exit 2 with
+    // the usage block, and nothing was written.
+    if (error instanceof BuilderError && CREATE_USAGE_CODES.has(error.code)) {
+      usageError(error.message);
+      return;
+    }
+    throw error;
+  }
+
   let addonDir: string;
   try {
-    addonDir = await createAddon({
-      name,
-      dir: resolve(dir ?? process.cwd()),
-      realms,
-      shared: flags.shared === true,
-      install: flags['no-install'] !== true,
-      types: typesMode(flags),
-      pm: packageManager(flags),
-    });
+    addonDir = await createAddon(answers);
   } catch (error) {
     // A reserved or already-used name is a bad invocation: exit 2 with the
     // usage block, and nothing was written.
@@ -354,7 +498,7 @@ async function runCreate(args: string[], flags: Flags): Promise<void> {
     }
     throw error;
   }
-  process.stdout.write(`created addon ${name} in ${addonDir}\n`);
+  process.stdout.write(`created addon ${answers.name} in ${addonDir}\n`);
 }
 
 /** `add` — install one addon and print what was added. */
@@ -376,6 +520,7 @@ async function runAdd(args: string[], flags: Flags): Promise<void> {
     asset: flags.asset,
     copy: flags.copy === true,
     pm: packageManager(flags),
+    verbose: flags.verbose === true,
   });
   process.stdout.write(`added ${addon.name}@${addon.version} (${addon.source})\n`);
 }
@@ -394,6 +539,7 @@ async function runRemove(args: string[], flags: Flags): Promise<void> {
 
   const removed = await removeAddon(resolve(dir ?? process.cwd()), name, {
     pm: packageManager(flags),
+    verbose: flags.verbose === true,
   });
   process.stdout.write(`removed ${removed.name} (${removed.source})\n`);
 }
@@ -427,6 +573,7 @@ async function runInstall(args: string[], flags: Flags): Promise<void> {
 
   const report = await installProject(resolve(dir ?? process.cwd()), {
     pm: packageManager(flags),
+    verbose: flags.verbose === true,
   });
   const dependencies = report.ranPackageManager
     ? `installed dependencies with ${report.packageManager}`
@@ -493,7 +640,18 @@ async function runDownload(args: string[], flags: Flags): Promise<void> {
     flags.platform !== undefined ? [flags.platform] : config.server.platforms;
   const version = flags.latest === true ? 'latest' : (flags.version ?? config.server.version);
 
-  await downloadServer({ workDir: config.workDir, version, platforms });
+  const progress = progressReporter(flags);
+  try {
+    await downloadServer({
+      workDir: config.workDir,
+      version,
+      platforms,
+      onProgress: progress,
+    });
+  } catch (error) {
+    progress.fail();
+    throw error;
+  }
 
   for (const platform of platforms) {
     const tag = (await readInstalledVersion(config.workDir, platform)) ?? 'unknown';
@@ -529,6 +687,68 @@ async function runServe(args: string[], flags: Flags): Promise<void> {
   });
 }
 
+/**
+ * `pack` — assemble one source addon into a prebuilt package staged for publication.
+ *
+ * stdout is the deliverable: the destination and (with `--tarball`) the
+ * tarball path, or with `--dry-run` the file list and the distribution
+ * `package.json` that would be written. Progress stays on stderr like every
+ * other command. An unknown or prebuilt addon name is a `BuilderError` (exit
+ * 1), because the project — not the invocation — is what cannot satisfy it.
+ */
+async function runPack(args: string[], flags: Flags): Promise<void> {
+  const [name, dir, ...surplus] = args;
+  if (name === undefined) {
+    usageError('`pack` needs an addon name');
+    return;
+  }
+  if (surplus.length > 0) {
+    usageError('`pack` takes an addon name and at most one directory');
+    return;
+  }
+  if (flags['dry-run'] === true && flags.tarball === true) {
+    usageError('`pack` takes `--dry-run` or `--tarball`, not both');
+    return;
+  }
+  if (flags.name !== undefined && flags.name.trim() === '') {
+    usageError('`--name` must not be empty');
+    return;
+  }
+
+  const progress = progressReporter(flags);
+  try {
+    const report = await packAddon(resolve(dir ?? process.cwd()), name, {
+      out: flags.out,
+      name: flags.name,
+      tarball: flags.tarball === true,
+      dryRun: flags['dry-run'] === true,
+      verbose: flags.verbose === true,
+      progress,
+    });
+
+    if (flags['dry-run'] === true) {
+      process.stdout.write(`would pack ${name} into ${report.dir}\n`);
+      for (const file of report.files) process.stdout.write(`  ${file}\n`);
+      process.stdout.write(`${JSON.stringify(report.packageJson, null, 2)}\n`);
+      return;
+    }
+
+    if (report.tarball !== undefined) {
+      process.stdout.write(
+        `packed ${name} into ${report.dir} (tarball ${report.tarball}, verified for publication)\n`,
+      );
+      return;
+    }
+    process.stdout.write(
+      `staged ${name} into ${report.dir} (not verified for publication; ` +
+        'rerun with --tarball for a verified archive)\n',
+    );
+  } catch (error) {
+    progress.fail();
+    throw error;
+  }
+}
+
 function isServerPlatform(value: string): value is ServerPlatform {
   return value === 'win' || value === 'linux';
 }
@@ -541,6 +761,17 @@ function isTypesMode(value: string): value is TypesMode {
   return (TYPES_MODES as readonly string[]).includes(value);
 }
 
+function isBrowserFlavor(value: string): value is BrowserFlavor {
+  return (BROWSER_FLAVORS as readonly string[]).includes(value);
+}
+
+/** `--browser` as a flavor; the value is already validated in `main`. */
+function browserFlavor(flags: Flags): BrowserFlavor | undefined {
+  return flags.browser !== undefined && isBrowserFlavor(flags.browser)
+    ? flags.browser
+    : undefined;
+}
+
 /** `--types` as a mode; the value is already validated in `main`. */
 function typesMode(flags: Flags): TypesMode | undefined {
   return flags.types !== undefined && isTypesMode(flags.types) ? flags.types : undefined;
@@ -548,6 +779,24 @@ function typesMode(flags: Flags): TypesMode | undefined {
 
 function packageManager(flags: Flags): PackageManager | undefined {
   return flags.pm !== undefined && isPackageManager(flags.pm) ? flags.pm : undefined;
+}
+
+/**
+ * The progress mode the flags ask for. `--quiet` is `off` and wins over an
+ * explicit `--progress`; otherwise the default is `auto`, which stays silent on
+ * a pipe. `check` never calls this: it has no stages and must not create a
+ * reporter at all.
+ */
+function progressMode(flags: Flags): ProgressMode {
+  if (flags.quiet === true) return 'off';
+  return flags.progress !== undefined && isProgressMode(flags.progress)
+    ? flags.progress
+    : 'auto';
+}
+
+/** A reporter on stderr for the commands that describe their work. */
+function progressReporter(flags: Flags): ProgressReporter {
+  return createProgress(progressMode(flags));
 }
 
 /**
@@ -588,13 +837,21 @@ async function runBuild(args: string[], flags: Flags): Promise<void> {
     return;
   }
 
-  const report = await buildProject(resolve(dir ?? process.cwd()), {
-    filter: flags.filter,
-    noBrowser: flags['no-browser'] === true,
-    noRedscripts: flags['no-redscripts'] === true,
-  });
-  const names = report.addons.map((addon) => addon.name);
-  process.stdout.write(`built ${plural(names.length, 'resource')}: ${names.join(', ')}\n`);
+  const progress = progressReporter(flags);
+  try {
+    const report = await buildProject(resolve(dir ?? process.cwd()), {
+      filter: flags.filter,
+      noBrowser: flags['no-browser'] === true,
+      noRedscripts: flags['no-redscripts'] === true,
+      verbose: flags.verbose === true,
+      progress,
+    });
+    const names = report.addons.map((addon) => addon.name);
+    process.stdout.write(`built ${plural(names.length, 'resource')}: ${names.join(', ')}\n`);
+  } catch (error) {
+    progress.fail();
+    throw error;
+  }
 }
 
 /** `check` — validate the project and report every issue. */
@@ -651,7 +908,10 @@ function readOptions(argv: string[]): { flags: Flags; positionals: string[] } | 
         'no-lint': { type: 'boolean' },
         realms: { type: 'string' },
         shared: { type: 'boolean' },
+        browser: { type: 'string' },
         force: { type: 'boolean' },
+        yes: { type: 'boolean' },
+        'no-input': { type: 'boolean' },
         filter: { type: 'string' },
         'no-browser': { type: 'boolean' },
         'no-redscripts': { type: 'boolean' },
@@ -667,6 +927,13 @@ function readOptions(argv: string[]): { flags: Flags; positionals: string[] } | 
         version: { type: 'string' },
         latest: { type: 'boolean' },
         prod: { type: 'boolean' },
+        out: { type: 'string' },
+        name: { type: 'string' },
+        tarball: { type: 'boolean' },
+        'dry-run': { type: 'boolean' },
+        progress: { type: 'string' },
+        quiet: { type: 'boolean' },
+        verbose: { type: 'boolean' },
       },
     });
     return { flags: values as Flags, positionals };
@@ -685,9 +952,15 @@ function usageError(message: string): void {
 try {
   await main();
 } catch (error) {
-  // A bug or an unreadable environment, not a verdict on the project: say so
-  // and fail, never exit 0 on an internal error.
-  const detail = error instanceof Error ? error.message : String(error);
-  process.stderr.write(`cybermp: ${detail}\n`);
-  process.exitCode = EXIT_INVALID;
+  // Ctrl+C at a prompt is not a failure to report: the scaffold never started,
+  // so exit 130 silently and leave the target exactly as it was.
+  if (isPromptCancel(error)) {
+    process.exitCode = EXIT_INTERRUPTED;
+  } else {
+    // A bug or an unreadable environment, not a verdict on the project: say so
+    // and fail, never exit 0 on an internal error.
+    const detail = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`cybermp: ${detail}\n`);
+    process.exitCode = EXIT_INVALID;
+  }
 }

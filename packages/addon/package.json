@@ -36,7 +36,8 @@
     "dist",
     "schema",
     "LICENSE",
-    "README.md"
+    "README.md",
+    "README.ru.md"
   ],
   "engines": {
     "node": ">=22.0.0"

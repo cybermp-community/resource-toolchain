@@ -10,6 +10,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -20,6 +21,7 @@ import { buildProject } from '../src/build/index.js';
 import { checkProject } from '../src/check.js';
 import type { BuilderError } from '../src/errors.js';
 import { readResourceList } from '../src/serverToml.js';
+import { ensureProjectRealmPackages, ensureRealmPackages } from './fixtures/realmLayout.js';
 
 /**
  * The committed `project-basic` fixture is the source of every variant here:
@@ -41,6 +43,9 @@ function copyProject(label: string): string {
   // `verbatimSymlinks` keeps the committed `alias-hud -> hud` link relative, so
   // the copy stays self-contained instead of pointing back at the fixture tree.
   cpSync(PROJECT_BASIC, dir, { recursive: true, verbatimSymlinks: true });
+  // `project-basic` predates the realm split; give every copied source addon
+  // the `client`/`server` packages the layout requires.
+  ensureProjectRealmPackages(dir);
   created.push(dir);
   return dir;
 }
@@ -137,6 +142,27 @@ it('refuses a filter that names no addon', async () => {
   expect(existsSync(join(FIXTURE, 'resources'))).toBe(false);
 });
 
+it('finalizes the progress line when the build throws', async () => {
+  const FIXTURE = copyProject('progress-fail');
+  const calls: string[] = [];
+  const progress = {
+    stage(text: string) {
+      calls.push(`stage:${text}`);
+    },
+    update() {},
+    done() {},
+    fail() {
+      calls.push('fail');
+    },
+  };
+
+  const error = await failure(buildProject(FIXTURE, { filter: 'ghost', progress }));
+
+  expect(error.code).toBe('build.unknown-filter');
+  expect(calls.filter((call) => call === 'fail')).toHaveLength(1);
+  expect(calls).toContain('stage:resolving project');
+});
+
 it('says a filtered addon is disabled instead of unknown', async () => {
   const FIXTURE = copyProject('disabled-filter');
   withAddons(FIXTURE, { disabled: ['hud'] });
@@ -199,6 +225,7 @@ it('keeps a built browser directory when the next build skips it', async () => {
   const page = join(FIXTURE, 'addons/hud/browser/index.html');
   mkdirSync(join(FIXTURE, 'addons/hud/browser'), { recursive: true });
   writeFileSync(page, '<!doctype html><title>hud</title>\n');
+  ensureRealmPackages(join(FIXTURE, 'addons/hud'));
 
   await buildProject(FIXTURE, {});
   const built = join(FIXTURE, 'resources/hud/browser/index.html');
@@ -215,6 +242,32 @@ it('keeps a built browser directory when the next build skips it', async () => {
   ).toEqual([]);
 });
 
+it('ignores an installed node_modules in a source addon browser glob', async () => {
+  // The template manifest ships `file = ["./browser/**/*"]`; after `pnpm
+  // install` the browser package holds a `node_modules` whose entries link to
+  // a store outside the addon. Neither `check` nor `build` may trip over it.
+  const FIXTURE = copyProject('browser-node-modules');
+  const addonDir = join(FIXTURE, 'addons/hud');
+  mkdirSync(join(addonDir, 'browser/node_modules'), { recursive: true });
+  writeFileSync(join(addonDir, 'browser/index.html'), '<!doctype html><title>hud</title>\n');
+  ensureRealmPackages(addonDir);
+  writeFileSync(
+    join(addonDir, 'resource.toml'),
+    `${readFileSync(join(addonDir, 'resource.toml'), 'utf8')}file = ["./browser/**/*"]\n`,
+  );
+  const store = join(FIXTURE, 'store/typescript');
+  mkdirSync(store, { recursive: true });
+  writeFileSync(join(store, 'index.js'), 'export {};\n');
+  symlinkSync(store, join(addonDir, 'browser/node_modules/typescript'), 'dir');
+
+  await buildProject(FIXTURE, {});
+
+  const check = await checkProject(FIXTURE);
+  expect(check.issues.filter((issue) => issue.level === 'error')).toEqual([]);
+  expect(readFileSync(join(FIXTURE, 'resources/hud/browser/index.html'), 'utf8')).toContain('hud');
+  expect(existsSync(join(FIXTURE, 'resources/hud/browser/node_modules'))).toBe(false);
+});
+
 it('restores the browsers it moved when a later preserve move fails', async () => {
   const FIXTURE = copyProject('no-browser-failure');
   // Both addons ship a UI, so `--no-browser` has two directories to move aside.
@@ -222,6 +275,7 @@ it('restores the browsers it moved when a later preserve move fails', async () =
     const dir = join(FIXTURE, 'addons', name, 'browser');
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'index.html'), `<!doctype html><title>${name}</title>\n`);
+    ensureRealmPackages(join(FIXTURE, 'addons', name));
   }
   await buildProject(FIXTURE, {});
 

@@ -6,7 +6,7 @@
     "resource": "custom",
     "build": {
       "server": {
-        "entry": "src/main.ts"
+        "entry": "server/src/main.ts"
       },
       "define": {
         "CUSTOM_BUILD": "\"custom\""

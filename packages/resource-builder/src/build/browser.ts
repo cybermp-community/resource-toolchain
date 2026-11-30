@@ -10,11 +10,19 @@
  *
  * The command comes from `cybermp.build.browser.build` when declared. When it
  * is not, a `scripts.build` in `<addon>/browser/package.json` is run through the
- * package manager detected in that directory (`packageManager` field, then a
- * lockfile, then npm), so a pnpm/yarn/bun browser app builds with the manager
- * that installed it. An addon building with another manager declares the
- * command explicitly, since only the addon knows how its dependencies are
+ * package manager detected for that directory: a browser-local `packageManager`
+ * field or lockfile wins, otherwise the enclosing project's declaration or
+ * lockfile, otherwise npm. A generated pnpm/npm workspace declares its manager
+ * at the root and says nothing in the browser package, so it must still build
+ * with the workspace manager. An addon building with another manager declares
+ * the command explicitly, since only the addon knows how its dependencies are
  * installed.
+ *
+ * With `verbose` the command's stdout and stderr are forwarded live to stderr,
+ * one whole line at a time (through the reporter's `trace` hook when it has
+ * one), while the captured tail still feeds a failure message. UTF-8 chunks
+ * are decoded as a stream, so a multi-byte character split across chunks is
+ * not mangled.
  *
  * The command is bounded: `cybermp.build.browser.timeout` (milliseconds,
  * default 600000) caps how long it may run, so a build command that is really a
@@ -29,12 +37,15 @@
  * malformed `browser` block is `build.bad-config`, an uninspectable browser
  * directory is `build.browser-read`, and a failed copy is `build.copy`.
  */
-import { type ChildProcess, spawn } from 'node:child_process';
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { cp, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { BrowserBuildConfig } from '@cybermp-community/addon';
-import { detectPackageManager } from '../addons/sources/npm.js';
+import { hasNodeModulesSegment } from '../addons/files.js';
+import { findPackageManager } from '../addons/sources/npm.js';
 import { BuilderError } from '../errors.js';
+import { lineWriter } from '../lines.js';
+import type { ProgressReporter } from '../progress.js';
 
 /** The authored browser app, relative to the addon root. */
 export const BROWSER_DIR = 'browser';
@@ -57,6 +68,20 @@ const MAX_OUTPUT = 10 * 1024 * 1024;
 /** How much of a failed command's output ends up in the error message. */
 const MAX_DETAIL = 2000;
 
+/** Options for {@link runBrowserBuild}. */
+export interface BrowserBuildOptions {
+  /** Stream the build command's stdout and stderr to stderr as it runs. */
+  verbose?: boolean;
+  /** Reporter whose `trace` receives streamed lines without breaking a live line. */
+  progress?: ProgressReporter;
+  /**
+   * Project root used when the browser package declares no manager of its own.
+   * Omitted by embedders that only know the addon directory; the npm default
+   * then applies.
+   */
+  projectRoot?: string;
+}
+
 /**
  * Produce `<resourceDir>/browser` from the `browser/` directory of `addonDir`.
  *
@@ -69,13 +94,14 @@ export async function runBrowserBuild(
   addonDir: string,
   resourceDir: string,
   browser: BrowserBuildConfig | undefined,
+  options: BrowserBuildOptions = {},
 ): Promise<void> {
   const root = resolve(addonDir);
   const browserDir = join(root, BROWSER_DIR);
   if (!(await isDirectory(browserDir))) return;
 
   const target = join(resolve(resourceDir), BROWSER_DIR);
-  const command = browser?.build ?? (await packageBuildScript(browserDir));
+  const command = browser?.build ?? (await packageBuildScript(browserDir, options.projectRoot));
 
   if (command === undefined) {
     await copyDirectory(browserDir, target);
@@ -87,6 +113,7 @@ export async function runBrowserBuild(
     browserDir,
     root,
     browser?.timeout ?? DEFAULT_BROWSER_TIMEOUT,
+    options,
   );
 
   const dist = distDirectory(browserDir, browser?.dist);
@@ -106,10 +133,16 @@ export async function runBrowserBuild(
  *
  * The script is run through the package manager the browser app itself
  * declares — `<pm> run build` — because that is the manager whose lockfile and
- * node_modules layout the app was installed with. The validation is unchanged:
- * a build script that is not a non-empty string is still `build.bad-config`.
+ * node_modules layout the app was installed with. A generated browser package
+ * declares nothing: the manager lives at the project root, so that declaration
+ * or lockfile is the next source, and npm is the last default. The validation
+ * is unchanged: a build script that is not a non-empty string is still
+ * `build.bad-config`.
  */
-async function packageBuildScript(browserDir: string): Promise<string | undefined> {
+async function packageBuildScript(
+  browserDir: string,
+  projectRoot: string | undefined,
+): Promise<string | undefined> {
   const file = join(browserDir, 'package.json');
   let text: string;
   try {
@@ -135,7 +168,11 @@ async function packageBuildScript(browserDir: string): Promise<string | undefine
       `\`scripts.build\` in \`${file}\` must be a non-empty string`,
     );
   }
-  return `${detectPackageManager(browserDir)} run build`;
+  const manager =
+    findPackageManager(browserDir) ??
+    (projectRoot === undefined ? undefined : findPackageManager(projectRoot)) ??
+    'npm';
+  return `${manager} run build`;
 }
 
 /** Resolve `browser.dist`, refusing a path that leaves the browser directory. */
@@ -155,20 +192,33 @@ function distDirectory(browserDir: string, dist: string | undefined): string {
 
 /**
  * Run `command` in `browserDir` through a shell, the way a package manager runs
- * a script. Output is captured so a failure can quote the command's own message.
+ * a script. Output is captured so a failure can quote the command's own message
+ * and, with `options.verbose`, forwarded live to stderr one whole line at a
+ * time. The reporter's `trace` is preferred when it has one, so a live progress
+ * frame is ended and restored around the line; without it (and without a
+ * reporter) the line goes straight to stderr.
  *
  * The command is bounded by `timeoutMs`; on expiry the whole process tree is
  * signalled (SIGTERM, then SIGKILL after {@link KILL_GRACE_MS}). The promise
  * settles only once the tree is gone or SIGKILL has been sent, and the
  * escalation timer stays referenced, so a build that ignores SIGTERM cannot
  * outlive the call and Node cannot exit before the escalation is delivered.
+ * A line the command left without a trailing newline is flushed when the
+ * stream closes, including after a timeout.
  */
 function runCommand(
   command: string,
   browserDir: string,
   addonDir: string,
   timeoutMs: number,
+  options: BrowserBuildOptions,
 ): Promise<void> {
+  const verbose = options.verbose === true;
+  const writeLine = (line: string): void => {
+    if (options.progress?.trace !== undefined) options.progress.trace(line);
+    else process.stderr.write(`${line}\n`);
+  };
+
   return new Promise((resolveRun, rejectRun) => {
     const child = spawn(command, {
       cwd: browserDir,
@@ -187,10 +237,18 @@ function runCommand(
     let timeout: NodeJS.Timeout | undefined;
     let escalation: NodeJS.Timeout | undefined;
     let poll: NodeJS.Timeout | undefined;
+    const outLines = verbose ? lineWriter(writeLine) : undefined;
+    const errLines = verbose ? lineWriter(writeLine) : undefined;
+
+    const flushLines = (): void => {
+      outLines?.flush();
+      errLines?.flush();
+    };
 
     const finish = (error?: BuilderError): void => {
       if (settled) return;
       settled = true;
+      flushLines();
       clearTimeout(timeout);
       clearTimeout(escalation);
       clearInterval(poll);
@@ -220,11 +278,13 @@ function runCommand(
       poll.unref();
     }, timeoutMs);
 
-    child.stdout?.on('data', (chunk: Buffer) => {
-      stdout = tail(stdout + chunk.toString(), MAX_OUTPUT);
+    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+      stdout = tail(stdout + chunk, MAX_OUTPUT);
+      outLines?.write(chunk);
     });
-    child.stderr?.on('data', (chunk: Buffer) => {
-      stderr = tail(stderr + chunk.toString(), MAX_OUTPUT);
+    child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+      stderr = tail(stderr + chunk, MAX_OUTPUT);
+      errLines?.write(chunk);
     });
 
     child.on('error', (error) => {
@@ -238,6 +298,8 @@ function runCommand(
     });
 
     child.on('close', (code, signal) => {
+      // A command that ended without a trailing newline still wrote a line.
+      flushLines();
       if (settled) return;
       if (timedOut !== undefined) {
         // The shell is gone; a grandchild that ignored SIGTERM keeps the group
@@ -279,10 +341,27 @@ function signalTree(
   pid: number | undefined,
   signal: NodeJS.Signals,
 ): void {
+  if (process.platform === 'win32') {
+    // Windows has no process groups. `child.kill` stops the shell but leaves
+    // the package manager and its children holding the browser directory, so a
+    // timed-out build cannot be cleaned up. `taskkill /T` takes the whole tree.
+    if (pid !== undefined) {
+      const result = spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      if (result.error === undefined && result.status === 0) return;
+    }
+    try {
+      child.kill(signal);
+    } catch {
+      // Already gone.
+    }
+    return;
+  }
   try {
-    // `detached` made the child a group leader on POSIX, so -pid is its tree;
-    // Windows has no process groups, and child.kill is all there is.
-    if (process.platform === 'win32' || pid === undefined) child.kill(signal);
+    // `detached` made the child a group leader, so -pid is its tree.
+    if (pid === undefined) child.kill(signal);
     else process.kill(-pid, signal);
   } catch {
     // Already gone, or the group was never created: nothing left to signal.
@@ -293,7 +372,13 @@ async function copyDirectory(from: string, to: string): Promise<void> {
   try {
     await rm(to, { recursive: true, force: true });
     await mkdir(dirname(to), { recursive: true });
-    await cp(from, to, { recursive: true });
+    // A static `browser/` is copied as it is, but an installed dependency tree
+    // is not part of the artifact: `node_modules` holds a pnpm store symlink
+    // (or a whole dependency tree) that must not end up in the resources dir.
+    await cp(from, to, {
+      recursive: true,
+      filter: (source) => !hasNodeModulesSegment(relative(from, source)),
+    });
   } catch (error) {
     throw new BuilderError('build.copy', `cannot copy \`${from}\` to \`${to}\`: ${message(error)}`);
   }

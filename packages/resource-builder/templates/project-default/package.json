@@ -6,20 +6,19 @@
   "type": "module",
   "packageManager": "__PACKAGE_MANAGER_PIN__",
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.13.0 <23 || >=23.5.0"
   },
   "scripts": {
     "build": "cybermp build",
     "check": "cybermp check",
     "download": "cybermp download",
     "lint": "biome check .",
-    "run": "cybermp run",
-    "typecheck": "tsc --noEmit"
+    "dev": "cybermp run",
+    "prod": "cybermp run --prod",
+    "typecheck": "__TYPECHECK_SCRIPT__"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.9",
-    "@cybermp-community/resource-builder": "__BUILDER_RANGE__",
-    "@types/node": "^26.6.11",
-    "typescript": "^7.0.2"
+    "@cybermp-community/resource-builder": "__BUILDER_RANGE__"
   }
 }

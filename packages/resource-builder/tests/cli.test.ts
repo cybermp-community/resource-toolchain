@@ -12,17 +12,25 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { delimiter, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { ensureProjectRealmPackages } from './fixtures/realmLayout.js';
+import { writeFakeBinary } from './fixtures/fakeBinary.js';
 
 const CLI = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const PROJECT_BASIC = fileURLToPath(new URL('./fixtures/project-basic', import.meta.url));
+/** Preload that fakes a terminal and makes every inquirer prompt cancel. */
+const CANCEL_LOADER = fileURLToPath(
+  new URL('./fixtures/promptCancelLoader.mjs', import.meta.url),
+);
 
 const created: string[] = [];
 
@@ -36,13 +44,15 @@ function copyProject(label: string): string {
   // `verbatimSymlinks` keeps the committed `alias-hud -> hud` link relative, so
   // the copy stays self-contained instead of pointing back at the fixture tree.
   cpSync(PROJECT_BASIC, dir, { recursive: true, verbatimSymlinks: true });
+  // `project-basic` predates the realm split; the CLI checks the realm layout.
+  ensureProjectRealmPackages(dir);
   created.push(dir);
   return dir;
 }
 
 /** Run the CLI with `args`; `cwd` lets a test rely on the directory default. */
-function run(args: string[], cwd?: string) {
-  return spawnSync('node', [CLI, ...args], { encoding: 'utf8', cwd });
+function run(args: string[], cwd?: string, env: NodeJS.ProcessEnv = process.env) {
+  return spawnSync('node', [CLI, ...args], { encoding: 'utf8', cwd, env });
 }
 
 /**
@@ -62,17 +72,49 @@ function tempProject(label: string): string {
 }
 
 describe('cybermp create addon', () => {
-  it('scaffolds an addon and records it in addons.local', () => {
+  it('scaffolds an addon already covered by addons.local', () => {
     const dir = tempProject('create');
     const r = run(['create', 'addon', 'hud', '--no-install', dir]);
 
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('created addon hud');
     expect(existsSync(join(dir, 'addons/hud/package.json'))).toBe(true);
+    expect(existsSync(join(dir, 'addons/hud/client/package.json'))).toBe(true);
     const config = JSON.parse(readFileSync(join(dir, 'cybermp.config.json'), 'utf8')) as {
       addons: { local: string[] };
     };
-    expect(config.addons.local).toContain('./addons/hud');
+    // `addons/*` already resolves the addon, so no literal entry is appended.
+    expect(config.addons.local).toEqual(['addons/*']);
+  });
+
+  it('scaffolds the browser page named by --browser', () => {
+    const dir = tempProject('create-browser');
+    const r = run(['create', 'addon', 'hud', '--browser=vue', '--no-install', dir]);
+
+    expect(r.status).toBe(0);
+    expect(existsSync(join(dir, 'addons/hud/browser/package.json'))).toBe(true);
+    expect(readFileSync(join(dir, 'addons/hud/browser/package.json'), 'utf8')).toContain('"vue"');
+    expect(readFileSync(join(dir, 'addons/hud/resource.toml'), 'utf8')).toContain(
+      'cef_url = "./browser/index.html"',
+    );
+  });
+
+  it('exits 2 for an unknown browser flavor', () => {
+    const dir = tempProject('create-browser-bad');
+    const r = run(['create', 'addon', 'hud', '--browser=marko', '--no-install', dir]);
+
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('--browser=marko');
+    expect(r.stderr).toContain('Usage:');
+    expect(existsSync(join(dir, 'addons/hud'))).toBe(false);
+  });
+
+  it('exits 2 when --browser is passed to another command', () => {
+    const dir = tempProject('create-browser-misplaced');
+    const r = run(['build', '--browser=html', dir]);
+
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('--browser');
   });
 
   it('exits 2 for an invalid name and writes nothing', () => {
@@ -192,7 +234,7 @@ it('wires --types through init and create addon', () => {
   const official = run(['init', 'official', '--types=official', '--no-install'], target);
   expect(official.status).toBe(0);
   const theOfficial = JSON.parse(
-    readFileSync(join(target, 'official/addons/gamemode/package.json'), 'utf8'),
+    readFileSync(join(target, 'official/addons/gamemode/client/package.json'), 'utf8'),
   ) as { devDependencies: Record<string, string> };
   expect(theOfficial.devDependencies['@cybermp/client-types']).toBeDefined();
   expect(theOfficial.devDependencies['@cybermp-community/client-types']).toBeUndefined();
@@ -209,9 +251,255 @@ it('wires --types through init and create addon', () => {
   );
   expect(addon.status).toBe(0);
   const hudPackage = JSON.parse(
-    readFileSync(join(target, 'official/addons/hud/package.json'), 'utf8'),
+    readFileSync(join(target, 'official/addons/hud/server/package.json'), 'utf8'),
   ) as { devDependencies: Record<string, string> };
   expect(hudPackage.devDependencies['@cybermp/server-types']).toBeDefined();
+});
+
+it('wires --browser and --no-browser through init', () => {
+  const target = realpathSync(mkdtempSync(join(tmpdir(), 'cybermp-cli-init-browser-')));
+  created.push(target);
+
+  const vue = run(['init', 'vue-project', '--browser=vue', '--no-install'], target);
+  expect(vue.status).toBe(0);
+  expect(
+    readFileSync(join(target, 'vue-project/addons/gamemode/browser/package.json'), 'utf8'),
+  ).toContain('"vue"');
+  expect(
+    readFileSync(join(target, 'vue-project/addons/gamemode/resource.toml'), 'utf8'),
+  ).toContain('cef_url');
+
+  const plain = run(['init', 'plain', '--no-browser', '--no-install'], target);
+  expect(plain.status).toBe(0);
+  expect(existsSync(join(target, 'plain/addons/gamemode/browser'))).toBe(false);
+  expect(
+    readFileSync(join(target, 'plain/addons/gamemode/resource.toml'), 'utf8'),
+  ).not.toContain('cef_url');
+});
+
+describe('cybermp prompts', () => {
+  it('accepts --yes and --no-input on a command that never prompts', () => {
+    const dir = tempProject('global-flags');
+    const r = run(['list', '--yes', '--no-input', dir]);
+
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('no addons installed');
+  });
+
+  it('exits 2 and writes nothing for a missing addon name without a terminal', () => {
+    const dir = tempProject('create-no-name');
+    const r = run(['create', 'addon', '--no-install'], dir);
+
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('create.bad-name');
+    expect(r.stderr).toContain('Usage:');
+    expect(readdirSync(join(dir, 'addons'))).toEqual([]);
+  });
+
+  it('--no-input does not invent the missing addon name', () => {
+    const dir = tempProject('create-no-input');
+    const r = run(['create', 'addon', '--no-install', '--no-input'], dir);
+
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('needs a name');
+    expect(readdirSync(join(dir, 'addons'))).toEqual([]);
+  });
+
+  it('--yes accepts the defaults but still requires the addon name', () => {
+    const dir = tempProject('create-yes');
+    const r = run(['create', 'addon', '--no-install', '--yes'], dir);
+
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('create.bad-name');
+    expect(readdirSync(join(dir, 'addons'))).toEqual([]);
+  });
+
+  it('exits 130 and writes nothing when a prompt is cancelled', () => {
+    const target = realpathSync(mkdtempSync(join(tmpdir(), 'cybermp-cli-cancel-')));
+    created.push(target);
+
+    const r = spawnSync(
+      'node',
+      // `--no-deprecation`: `module.register` is deprecated on newer Node, and
+      // its warning would otherwise be the only thing on the empty stderr.
+      ['--no-deprecation', '--import', pathToFileURL(CANCEL_LOADER).href, CLI, 'init', 'cancelled', '--no-install'],
+      { cwd: target, encoding: 'utf8' },
+    );
+
+    expect(
+      r.status,
+      `status=${String(r.status)} stdout=${r.stdout} stderr=${r.stderr}`,
+    ).toBe(130);
+    expect(r.stderr).toBe('');
+    expect(existsSync(join(target, 'cancelled'))).toBe(false);
+  });
+});
+
+describe('cybermp progress flags', () => {
+  it('writes plain milestones to stderr and keeps the stdout summary', () => {
+    const dir = copyProject('progress-plain');
+    const r = run(['build', '--progress=plain'], dir);
+
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe('built 2 resources: gamemode, hud\n');
+    expect(r.stderr).toContain('resolved 2 addons');
+    expect(r.stderr).toMatch(/\[1\/2\] gamemode: materialize/);
+    expect(r.stderr).toMatch(/\[1\/2\] gamemode: client/);
+    expect(r.stderr).toMatch(/\[1\/2\] gamemode: server/);
+    expect(r.stderr).toContain('redscripts');
+    expect(r.stderr).toContain('server.toml');
+  });
+
+  it('keeps auto mode silent when stderr is not a terminal', () => {
+    const dir = copyProject('progress-auto');
+    const r = run(['build', '--progress=auto'], dir);
+
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe('built 2 resources: gamemode, hud\n');
+    expect(r.stderr).toBe('');
+  });
+
+  it('treats --quiet as --progress=off and lets it win', () => {
+    const dir = copyProject('progress-quiet');
+    const r = run(['build', '--progress=plain', '--quiet'], dir);
+
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe('built 2 resources: gamemode, hud\n');
+    expect(r.stderr).toBe('');
+  });
+
+  it('check accepts the flags but never creates a reporter', () => {
+    const dir = copyProject('progress-check');
+    const r = run(['check', '--progress=plain', '--verbose'], dir);
+
+    expect(r.stderr).not.toMatch(/\[1\/2\]|resolving|resolved \d+ addons/);
+    expect(r.stderr).toContain('serverToml.stale');
+  });
+
+  it('exits 2 for an unknown --progress mode', () => {
+    const r = run(['build', '--progress=noisy']);
+
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('--progress=noisy');
+    expect(r.stderr).toContain('auto, plain, off');
+  });
+});
+
+describe('cybermp pack', () => {
+  it('packs a source addon and prints where it landed', () => {
+    const dir = copyProject('pack');
+
+    const r = run(['pack', 'hud'], dir);
+
+    expect(r.status).toBe(0);
+    expect(r.stdout).toMatch(
+      /^staged hud into .* \(not verified for publication; rerun with --tarball for a verified archive\)\n$/,
+    );
+    const pkg = JSON.parse(
+      readFileSync(join(dir, '.cybermp/pack/hud/package.json'), 'utf8'),
+    ) as { cybermp: unknown; files: string[] };
+    expect(pkg.cybermp).toEqual({ resource: 'hud', requires: ['gamemode'], build: false });
+    expect(pkg.files).toContain('client.js');
+  });
+
+  it('prints the package and writes nothing with --dry-run', () => {
+    const dir = copyProject('pack-dry');
+
+    const r = run(['pack', 'hud', '--dry-run'], dir);
+
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('would pack hud into');
+    expect(r.stdout).toContain('"build": false');
+    expect(r.stdout).toContain('client.js');
+    expect(existsSync(join(dir, '.cybermp/pack/hud'))).toBe(false);
+  });
+
+  it('exits 2 for a missing addon name', () => {
+    const dir = copyProject('pack-no-name');
+
+    const r = run(['pack'], dir);
+
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('Usage:');
+  });
+
+  it('exits 2 for --dry-run with --tarball', () => {
+    const dir = copyProject('pack-both');
+
+    const r = run(['pack', 'hud', '--dry-run', '--tarball'], dir);
+
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('--dry-run');
+  });
+
+  it('exits 1 and leaves an unrelated directory untouched', () => {
+    const dir = copyProject('pack-unowned');
+    const out = join(dir, 'unrelated');
+    mkdirSync(out, { recursive: true });
+    writeFileSync(join(out, 'package.json'), '{"name":"unrelated"}\n');
+    writeFileSync(join(out, 'keep.txt'), 'keep me\n');
+
+    const r = run(['pack', 'hud', '--out=unrelated'], dir);
+
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('pack.out-exists');
+    expect(readFileSync(join(out, 'keep.txt'), 'utf8')).toBe('keep me\n');
+    expect(existsSync(join(out, 'client.js'))).toBe(false);
+  });
+
+  it('exits 1 and leaves the source addon untouched when --out names it', () => {
+    const dir = copyProject('pack-source');
+    const addon = join(dir, 'addons', 'hud');
+
+    const r = run(['pack', 'hud', '--out=addons/hud'], dir);
+
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('pack.bad-out');
+    expect(existsSync(join(addon, 'resource.toml'))).toBe(true);
+    expect(existsSync(join(addon, 'client', 'src', 'index.ts'))).toBe(true);
+  });
+
+  it.each(['--progress=auto', '--progress=plain', '--quiet'])('streams verbose tarball output with %s', (progressFlag) => {
+    const dir = copyProject('pack-verbose');
+    const bin = join(dir, 'bin');
+    const tarPath = createRequire(import.meta.url).resolve('tar');
+    writeFakeBinary(
+      bin,
+      'npm',
+      `const fs = require('node:fs');
+const path = require('node:path');
+const { c } = require(${JSON.stringify(tarPath)});
+const args = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const files = [...pkg.files, 'package.json'];
+const name = String(pkg.name).replace(/^@/, '').replace('/', '-') + '-' + pkg.version + '.tgz';
+if (args.includes('--dry-run')) {
+  process.stderr.write('shim-dry-out\\n');
+  process.stdout.write(JSON.stringify([{ files: files.map((file) => ({ path: file, size: 1, mode: 420 })), filename: name }]));
+  process.exit(0);
+}
+process.stdout.write('shim-pack-out\\n');
+process.stderr.write('shim-pack-err');
+const destination = args.find((arg) => arg.startsWith('--pack-destination='));
+const out = destination === undefined ? '.' : destination.slice('--pack-destination='.length);
+c({ gzip: true, file: path.join(out, name), cwd: process.cwd() }, files);
+`,
+    );
+
+    const env = {
+      ...process.env,
+      PATH: `${bin}${delimiter}${process.env.PATH ?? ''}`,
+    };
+    const r = run(['pack', 'hud', '--tarball', '--verbose', progressFlag], dir, env);
+
+    expect(r.status).toBe(0);
+    expect(r.stdout).toMatch(
+      /^packed hud into .* \(tarball .*cybermp-fixtures-hud-1\.1\.0\.tgz, verified for publication\)\n$/,
+    );
+    expect(r.stderr).toContain('shim-pack-out\n');
+    expect(r.stderr).toContain('shim-pack-err\n');
+    expect(r.stderr).not.toContain('shim-dry-out');
+  });
 });
 
 describe('cybermp usage errors', () => {
@@ -243,5 +531,14 @@ describe('cybermp usage errors', () => {
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('Usage:');
     expect(r.stdout).toContain('build [dir]');
+    expect(r.stdout).toContain('--browser=<html|react|vue|svelte>');
+    expect(r.stdout).toContain('--yes');
+    expect(r.stdout).toContain('--no-input');
+    // Progress flags are documented per command, not as universal.
+    expect(r.stdout).toContain('`build` and `download` report progress');
+    expect(r.stdout).toContain('`check` ignores the flags');
+    // Plain `pack` output is staging; only the verified archive is publishable.
+    expect(r.stdout).toContain('not verified for publication');
+    expect(r.stdout).toContain('verified artifact');
   });
 });

@@ -199,6 +199,26 @@ describe('materializeAddon kind and path rules', () => {
     expect(readFileSync(join(WORK, 'outside.js'), 'utf8')).toContain('outside the addon');
   });
 
+  it('ignores a node_modules match whose symlink resolves outside the addon', async () => {
+    // The shape `pnpm install` leaves in a realm package: a real `browser/`
+    // plus `browser/node_modules/<pkg>` links into a store outside the addon.
+    // The glob matches the links, but an installed dependency tree is never
+    // shipped, so it must neither fail the copy nor appear in the result.
+    const addonDir = join(WORK, 'addons/installed');
+    mkdirSync(join(addonDir, 'browser/node_modules'), { recursive: true });
+    writeFileSync(join(addonDir, 'resource.toml'), 'file = ["./browser/**/*"]\n');
+    writeFileSync(join(addonDir, 'browser/index.html'), '<!doctype html><title>ui</title>\n');
+    mkdirSync(join(WORK, 'store/vite'), { recursive: true });
+    writeFileSync(join(WORK, 'store/vite/index.js'), 'export {};\n');
+    symlinkSync(join(WORK, 'store/vite'), join(addonDir, 'browser/node_modules/vite'), 'dir');
+
+    const files = await materializeAddon(addon(addonDir, 'installed'), OUT, REGISTRY);
+
+    expect(files).toEqual(['resource.toml', 'browser/index.html']);
+    expect(existsSync(join(OUT, 'installed/browser/index.html'))).toBe(true);
+    expect(existsSync(join(OUT, 'installed/browser/node_modules'))).toBe(false);
+  });
+
   it('keeps a remote cef_url out of the copy', async () => {
     const files = await materializeAddon(addon(STRING_FILE_DIR, 'single'), OUT, REGISTRY, {
       cef_url: 'https://cef.example.test/index.html',

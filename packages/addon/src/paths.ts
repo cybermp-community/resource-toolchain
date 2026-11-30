@@ -170,7 +170,7 @@ function checkPattern(root: string, pattern: string): Issue[] {
 
   let matches: string[];
   try {
-    matches = globSync(toPosix(pattern), { cwd: root });
+    matches = globSync(toPosix(pattern), { cwd: root }).map(toPosix);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     return [
@@ -183,7 +183,12 @@ function checkPattern(root: string, pattern: string): Issue[] {
     ];
   }
 
-  if (matches.length === 0) {
+  // `node_modules` is installation state, never shippable content. A browser or
+  // asset package legitimately has one next to its sources, and pnpm lays it out
+  // with symlinks that resolve outside the package.
+  const candidates = matches.filter((match) => !hasNodeModulesSegment(match));
+
+  if (candidates.length === 0) {
     return [
       {
         code: FILE_PATTERN_EMPTY,
@@ -195,22 +200,42 @@ function checkPattern(root: string, pattern: string): Issue[] {
   }
 
   const issues: Issue[] = [];
-  for (const match of matches) {
+  let files = 0;
+  let firstDirectory: string | undefined;
+
+  for (const match of candidates) {
     const real = resolveReal(root, match);
     if (real === undefined) {
       issues.push(missing(key, match, 'is a broken link'));
     } else if (!isInside(root, real)) {
       issues.push(outside(key, match, 'resolves outside the package'));
-    } else if (!isFile(real)) {
-      issues.push({
-        code: FILE_PATTERN_NOT_FILE,
-        level: 'warning',
-        message: `\`file\` pattern \`${pattern}\` matches \`${match}\`, which is not a regular file`,
-        path: match,
-      });
+    } else if (isFile(real)) {
+      files += 1;
+    } else {
+      firstDirectory ??= match;
     }
   }
+
+  // A broad glob legitimately sweeps up directories; they are containers, not
+  // shippable files. Warn once, and only when the pattern ships no regular file
+  // at all, so a typo that makes the package carry nothing stays visible while
+  // nested asset trees do not produce one warning per directory.
+  if (files === 0 && firstDirectory !== undefined) {
+    issues.push({
+      code: FILE_PATTERN_NOT_FILE,
+      level: 'warning',
+      message: `\`file\` pattern \`${pattern}\` matches no regular files, only directories`,
+      path: firstDirectory,
+    });
+  }
   return issues;
+}
+
+/** True when `value` carries a `node_modules` segment: installation state. */
+function hasNodeModulesSegment(value: string): boolean {
+  return toPosix(value)
+    .split('/')
+    .some((segment) => segment === 'node_modules');
 }
 
 /**

@@ -1,15 +1,23 @@
-<template>
-  <div class="hud">
-    <h1>__PROJECT_NAME__</h1>
-    <p>{{ message }}</p>
-  </div>
-</template>
+* {
+  box-sizing: border-box;
+}
 
-<script setup lang="ts">
-const message = 'CEF page ready';
-</script>
+html,
+body {
+  height: 100%;
+  margin: 0;
+  background: transparent;
+  overflow: hidden;
+}
 
-<style scoped>
+body {
+  font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+}
+
+#app {
+  height: 100%;
+}
+
 .hud {
   position: fixed;
   bottom: 24px;
@@ -19,12 +27,11 @@ const message = 'CEF page ready';
   background: rgba(0, 0, 0, 0.65);
   border-left: 4px solid #fcee0a;
   border-radius: 4px;
-  font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
   user-select: none;
   z-index: 9999;
 }
 
-h1 {
+.hud h1 {
   margin: 0 0 4px;
   color: #fcee0a;
   font-size: 24px;
@@ -32,9 +39,8 @@ h1 {
   text-transform: uppercase;
 }
 
-p {
+.hud p {
   margin: 0;
   font-size: 14px;
   opacity: 0.85;
 }
-</style>
