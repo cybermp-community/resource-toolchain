@@ -1051,6 +1051,7 @@ out=$(mktemp)
 err=$(mktemp)
 node packages/resource-builder/dist/cli.js init "$tmp" --yes --no-install --no-lint --no-browser
 cd "$tmp"
+pnpm install --ignore-scripts
 node /root/cybermp-resource-builder/packages/resource-builder/dist/cli.js build --watch --progress=plain >"$out" 2>"$err" &
 pid=$!
 for _ in $(seq 1 100); do grep -q 'watching' "$err" && break; sleep 0.1; done
@@ -1069,8 +1070,11 @@ echo "exit=$code"
 
 Expected: stderr shows `watching 1 addon: gamemode`, stdout shows an initial
 `rebuilt 1 resource: gamemode` and a follow-up `rebuilt 1 resource: gamemode`,
-and `exit=0`. On Windows, start the same command in a separate shell, stop it
-with `taskkill /PID <pid> /T /F`, and do not assert the exit code.
+and `exit=0`. The install is required even with `--no-install`: it links the
+scaffold's shared realm package, without which every build fails with an
+unresolved workspace import. On Windows, start the same command in a separate
+shell, stop it with `taskkill /PID <pid> /T /F`, and do not assert the exit
+code.
 
 - [ ] **Step 4: Review the diff**
 
