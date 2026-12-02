@@ -125,7 +125,7 @@ cybermp init [dir] [--template=<name>] [--types=<community|official>] [--pm=<pm>
 cybermp create addon <name> [dir] [--realms=<client,server,shared,browser>] [--shared]
                     [--browser=<html|react|vue|svelte>]
                     [--types=<community|official|none>] [--no-install] [--pm=<pm>]
-cybermp build [dir] [--filter=<resource>] [--no-browser] [--no-redscripts]
+cybermp build [dir] [--filter=<names>] [--watch] [--no-browser] [--no-redscripts]
 cybermp check [dir] [--no-redscripts]
 cybermp add <spec> [dir] [--first|--before=<name>|--after=<name>] [--asset=<name|glob>]
              [--copy] [--pm=<pm>]
@@ -157,11 +157,13 @@ cybermp pack <name> [dir] [--out=<dir>] [--name=<package>] [--tarball] [--dry-ru
 
 Флаги сборки:
 
-- `--filter=<resource>` пересобирает только указанный ресурс. Другие аддоны остаются в `server.toml`. Если имя неизвестно или указано в `addons.disabled`, команда выдаёт `build.unknown-filter`; для отключённого ресурса сообщение так и скажет.
+- `--filter=<names>` пересобирает только перечисленные ресурсы (список через запятую). Другие аддоны остаются в `server.toml`. Если имя неизвестно или указано в `addons.disabled`, команда выдаёт `build.unknown-filter`; для отключённого ресурса сообщение так и скажет.
 - `--no-browser` пропускает сборку CEF-страницы. Каталог `browser/` от предыдущей сборки сохраняется, чтобы локальный `cef_url` продолжал работать.
 - `--no-redscripts` пропускает компиляцию и не включает `final_redscripts` в `server.toml`. `check --no-redscripts` допускает его отсутствие.
-
-Режим наблюдения не реализован. Вызов `build --watch` завершается с кодом `2`.
+- `build --watch` пересобирает выбранные локальные аддоны при изменении их исходников. Сборка пишет в `resources/<name>`, откуда `@cybermp-community/hotreload` забирает аддон, чтобы перезапустить его; сам сборщик сервер не перезапускает. Без `--filter` наблюдение охватывает все локальные аддоны, с ним — только перечисленные. Аддоны из npm и релизов не наблюдаются, а явный фильтр с таким именем завершается ошибкой `build.watch-target`.
+- При наблюдении этапы браузера и redscripts пропускаются: существующие `resources/<name>/browser` и `resources/final_redscripts` остаются нетронутыми. Правки `.reds` запускают пересборку, но наблюдение их не компилирует; для redscripts нужна полная сборка. `--watch --no-redscripts` принимается и игнорируется.
+- Наблюдение не перезаписывает `server.toml` и `.addons.json`. Выполните полную сборку `cybermp build` один раз перед наблюдением и ещё раз после изменения набора или порядка аддонов.
+- Ошибка пересборки выводится, а наблюдение продолжается. Ctrl+C корректно останавливает наблюдение. Оно использует нативные рекурсивные события файловой системы без опроса, поэтому там, где события теряются, остаётся полная сборка `cybermp build`.
 
 `--pm` принимает `pnpm`, `npm`, `yarn` или `bun`. По умолчанию менеджер определяется по `packageManager` или lock-файлу. Если определить его не удалось, `init` берёт `pnpm`, остальные команды берут `npm`. Для `--types` доступны `community` и `official` (по умолчанию), а для `create addon` ещё и `none`. `--realms` принимает список из `client`, `server`, `shared`, `browser` через запятую. Команда `add` задаёт место в `addons.order` флагами `--first`, `--before=<name>` и `--after=<name>`.
 
