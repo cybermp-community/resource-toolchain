@@ -36,6 +36,8 @@ export { runBrowserBuild } from './build/browser.js';
 export type { BuildOptions, BuildReport } from './build/index.js';
 export { buildProject } from './build/index.js';
 export { buildLocalAddon } from './build/local.js';
+export type { WatchHandle, WatchOptions } from './build/watch/index.js';
+export { watchProject } from './build/watch/index.js';
 export type { CheckOptions, CheckResult } from './check.js';
 export { checkProject } from './check.js';
 export type {
