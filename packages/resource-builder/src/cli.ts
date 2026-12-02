@@ -15,7 +15,8 @@
  *
  * - `build` prints its one-line summary on stdout, nothing else; progress
  *   (`--progress`, `--quiet`) is written to stderr only, so a redirected
- *   stdout stays exactly one line;
+ *   stdout stays exactly one line, while `--watch` prints one `rebuilt …`
+ *   line per completed rebuild;
  * - `check` prints every issue on stderr as `<level> <code> <path>: <message>`
  *   and its one-line summary on stdout, so stderr stays pure diagnostics;
  * - exit `0` success (check: no errors), `1` validation or build failure,

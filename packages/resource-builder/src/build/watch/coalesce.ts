@@ -66,7 +66,11 @@ export function createCoalescer(options: CoalescerOptions): Coalescer {
       try {
         await build(names);
       } catch (error) {
-        onError(error);
+        try {
+          onError(error);
+        } catch {
+          // A throwing handler must not wedge the queue.
+        }
       } finally {
         running = undefined;
         // Changes that landed during the build become one follow-up build.

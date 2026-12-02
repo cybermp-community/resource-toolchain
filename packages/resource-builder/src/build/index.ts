@@ -265,6 +265,9 @@ export function redscriptsStageRuns(
  * generated scripts when the stage runs, then every addon, then
  * `addons.extraResources`.
  *
+ * Both skip flags omit the generated name; `keepRedscripts` skips the stage
+ * without dropping its output, so the previous compile stays on disk.
+ *
  * Pure — no compile, no compiler resolution, no filesystem access — so
  * `checkProject` can compute the same list the build would write without
  * building anything.
@@ -272,7 +275,7 @@ export function redscriptsStageRuns(
 export function plannedResources(
   config: ProjectConfig,
   addons: ResolvedAddon[],
-  options: { noRedscripts?: boolean } = {},
+  options: Pick<BuildOptions, 'noRedscripts' | 'keepRedscripts'> = {},
 ): string[] {
   return [
     ...(redscriptsStageRuns(config, options) ? [config.redscripts.output] : []),
@@ -294,14 +297,15 @@ export function plannedResources(
  * that skips the stage — `--no-redscripts`, `redscripts.enabled: false` — never
  * acts on the name, so a project whose redscripts are broken must still build
  * with the stage switched off. The flag is the escape hatch, not a config
- * repair.
+ * repair. `keepRedscripts` skips the stage without dropping its output, so a
+ * clash is not checked either.
  *
  * Errors: `config.bad-value`.
  */
 export function validateProjectSettings(
   config: ProjectConfig,
   addons: ResolvedAddon[],
-  options: { noRedscripts?: boolean } = {},
+  options: Pick<BuildOptions, 'noRedscripts' | 'keepRedscripts'> = {},
 ): void {
   if (!redscriptsStageRuns(config, options)) return;
   rejectOutputNameClash(config.redscripts.output, addons, config.addons.extraResources);

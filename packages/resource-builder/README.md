@@ -330,7 +330,8 @@ the builder from its own `devDependencies`.
 
 Output contract, because CI reads it:
 
-- `build` prints one line on stdout (`built N resources: ...`) and nothing else.
+- `build` prints one line on stdout (`built N resources: ...`) and nothing
+  else; `--watch` prints one `rebuilt …` line per completed rebuild.
 - `check` prints every issue on **stderr** as `<level> <code> <path>: <message>`
   and its one-line summary on **stdout** (`checked <dir>: N errors, M warnings`),
   so stderr stays pure diagnostics.

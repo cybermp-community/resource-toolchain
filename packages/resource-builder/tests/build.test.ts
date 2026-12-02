@@ -123,6 +123,24 @@ it('builds every addon named by a filter list and leaves the full resource list'
   expect(existsSync(join(FIXTURE, 'resources/gamemode/client.js'))).toBe(true);
 });
 
+it('treats a one-name filter list as a filter, not as no filter', async () => {
+  const FIXTURE = copyProject('filter-one-shot');
+  await buildProject(FIXTURE, {});
+  const bundle = join(FIXTURE, 'resources/gamemode/client.js');
+  const gamemode = readFileSync(bundle);
+  const { mtimeMs } = statSync(bundle);
+
+  await buildProject(FIXTURE, { filter: ['hud'] });
+
+  // A one-name list selects `hud`; it does not mean "no filter", so the
+  // unselected addon's bundle is not rewritten. The bytes alone cannot tell a
+  // rebuild from a copy (the fixture bundles deterministically), so the mtime
+  // is the part that distinguishes filtered from unfiltered.
+  expect(readFileSync(bundle)).toEqual(gamemode);
+  expect(statSync(bundle).mtimeMs).toBe(mtimeMs);
+  expect(existsSync(join(FIXTURE, 'resources/hud/client.js'))).toBe(true);
+});
+
 it('treats an empty filter list as no filter for cleanup', async () => {
   const FIXTURE = copyProject('empty-filter-cleanup');
   const ghost = join(FIXTURE, 'resources/ghost');

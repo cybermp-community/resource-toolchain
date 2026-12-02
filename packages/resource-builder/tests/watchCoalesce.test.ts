@@ -86,6 +86,35 @@ it('reports a failed build and keeps accepting changes', async () => {
   await coalescer.stop();
 });
 
+it('keeps the queue alive when a failed build handler throws', async () => {
+  vi.useFakeTimers();
+  const builds: string[][] = [];
+  let failing = true;
+  const coalescer = createCoalescer({
+    debounceMs: 10,
+    build: async (names) => {
+      builds.push([...names]);
+      if (failing) throw new Error('boom');
+    },
+    onError: () => {
+      throw new Error('handler exploded');
+    },
+  });
+
+  coalescer.add('hud');
+  await vi.advanceTimersByTimeAsync(10);
+  await coalescer.idle();
+  expect(builds).toHaveLength(1);
+
+  failing = false;
+  coalescer.add('hud');
+  await vi.advanceTimersByTimeAsync(10);
+  await coalescer.idle();
+
+  expect(builds).toHaveLength(2);
+  await coalescer.stop();
+});
+
 it('stops accepting changes', async () => {
   vi.useFakeTimers();
   const builds: string[][] = [];

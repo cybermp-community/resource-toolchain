@@ -207,7 +207,7 @@ cybermp pack <name> [dir] [--out=<dir>] [--name=<package>] [--tarball] [--dry-ru
 | `2` | Ошибка вызова: неизвестная команда, неподдерживаемый флаг, недопустимое значение или отсутствие обязательного параметра при отключённом диалоге. CLI выводит справку по использованию. |
 | `130` | Диалог прерван через Ctrl+C. Файлы не записаны. |
 
-- `build` печатает в stdout одну строку: `built N resources: ...`.
+- `build` печатает в stdout одну строку: `built N resources: ...`. С `--watch` на каждую завершённую пересборку печатается строка `rebuilt …`.
 - `check` печатает каждую проблему в stderr как `<level> <code> <path>: <message>`, а итог `checked <dir>: N errors, M warnings` выводит в stdout.
 - Ход выполнения выводится только в stderr. `--progress=auto` обновляет строку в терминале и ничего не печатает при перенаправлении. `--progress=plain` выводит начало, отметки 25/50/75 % и завершение этапа. `--progress=off` отключает этот вывод. `--quiet` имеет приоритет над `--progress`, `--verbose` показывает вывод менеджера пакетов и сборки страницы. `check` не выводит ход выполнения.
 - Ошибки `BuilderError` имеют вид `<code>: <human message>`. Код формата `area.reason` предназначен для автоматической обработки: `config.parse`, `path.missing`, `manifest.legacy-files`, `layout.legacy`, `compiler.integrity`, `server.download`. Формулировки сообщений могут меняться.
