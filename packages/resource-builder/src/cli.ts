@@ -26,7 +26,9 @@ import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { RESOURCE_NAME_PATTERN, type Issue } from '@cybermp-community/addon';
 import { PACKAGE_MANAGERS, type PackageManager } from './addons/sources/npm.js';
+import { splitFilterList } from './build/filter.js';
 import { buildProject } from './build/index.js';
+import { watchProject } from './build/watch/index.js';
 import { checkProject, type CheckResult } from './check.js';
 import {
   addAddon,
@@ -79,7 +81,7 @@ const USAGE = `cybermp: scaffold, build and check a CyberMP project
 Usage:
   cybermp init [dir] [--template=<name>] [--types=<community|official>] [--pm=<pm>] [--browser=<html|react|vue|svelte>|--no-browser] [--no-install] [--no-lint] [--force]
   cybermp create addon <name> [dir] [--realms=<client,server,shared,browser>] [--shared] [--browser=<html|react|vue|svelte>] [--types=<community|official|none>] [--no-install] [--pm=<pm>]
-  cybermp build [dir] [--filter=<resource>] [--no-browser] [--no-redscripts]
+  cybermp build [dir] [--filter=<names>] [--watch] [--no-browser] [--no-redscripts]
   cybermp check [dir] [--no-redscripts]
   cybermp add <spec> [dir] [--first|--before=<name>|--after=<name>] [--asset=<name|glob>] [--copy] [--pm=<pm>]
   cybermp remove <name-or-package> [dir] [--pm=<pm>]
@@ -153,7 +155,12 @@ Options:
                        every command.
   --no-input           Never prompt; a missing required value is a usage error.
                        Accepted by every command.
-  --filter=<resource>  Build only the named resource.
+  --filter=<names>     Build only the named resources (comma-separated).
+  --watch              Keep rebuilding the selected local addons when their
+                       sources change until interrupted. The browser and
+                       redscripts stages are skipped, and server.toml and
+                       .addons.json are left as the last full build wrote them;
+                       --no-redscripts is accepted and ignored.
   --no-browser         Leave the browser realm out (init), or skip the browser
                        (CEF) build of local addons (build).
   --no-redscripts      Skip final_redscripts: build leaves it out, check accepts
@@ -214,7 +221,7 @@ interface Flags {
   filter?: string;
   'no-browser'?: boolean;
   'no-redscripts'?: boolean;
-  /** Parsed only so `runBuild` can refuse it: watch mode is not implemented. */
+  /** Rebuild the selected local addons when their sources change. */
   watch?: boolean;
   first?: boolean;
   before?: string;
@@ -266,8 +273,6 @@ const COMMAND_FLAGS: Record<string, ReadonlySet<keyof Flags>> = {
     'force',
   ]),
   create: new Set(['realms', 'shared', 'ship-types', 'browser', 'types', 'no-install', 'pm']),
-  // `watch` is listed only so `runBuild` can refuse it with its own message;
-  // it is not a build option and is not advertised in the usage block.
   build: new Set(['filter', 'no-browser', 'no-redscripts', 'watch']),
   check: new Set(['no-redscripts']),
   add: new Set(['first', 'before', 'after', 'asset', 'copy', 'pm']),
@@ -831,6 +836,24 @@ function parseRealms(value: string): AddonRealm[] | undefined {
   return named as AddonRealm[];
 }
 
+/**
+ * `--filter=a,b` as the resource-name list `build` and watch mode select.
+ *
+ * `undefined` means the option was not given, so everything is selected. An
+ * empty entry — `a,,b` or a trailing comma — is a typo in the invocation, not
+ * a request to build the names around it, so it is a usage error. Duplicates
+ * collapse in first-seen order.
+ */
+function filterList(value?: string): string[] | undefined {
+  if (value === undefined) return undefined;
+  const names = splitFilterList(value);
+  if (names.some((name) => name === '')) {
+    usageError('`--filter` must be a comma-separated list of resource names');
+    return undefined;
+  }
+  return [...new Set(names)];
+}
+
 /** `build` — run the pipeline and print the resources it produced. */
 async function runBuild(args: string[], flags: Flags): Promise<void> {
   const [dir, ...surplus] = args;
@@ -839,17 +862,20 @@ async function runBuild(args: string[], flags: Flags): Promise<void> {
     return;
   }
 
-  // Watch mode is not implemented: refuse the flag instead of building once and
-  // exiting, which reads as success while nothing keeps rebuilding.
+  // Validate the filter before a reporter exists or anything is written: an
+  // empty entry is a bad invocation, not a verdict on the project.
+  const filters = filterList(flags.filter);
+  if (flags.filter !== undefined && filters === undefined) return;
+
   if (flags.watch === true) {
-    usageError('`--watch` is not available yet; run `cybermp build` again after a change');
+    await runWatch(dir, filters, flags);
     return;
   }
 
   const progress = progressReporter(flags);
   try {
     const report = await buildProject(resolve(dir ?? process.cwd()), {
-      filter: flags.filter,
+      filter: filters,
       noBrowser: flags['no-browser'] === true,
       noRedscripts: flags['no-redscripts'] === true,
       verbose: flags.verbose === true,
@@ -860,6 +886,54 @@ async function runBuild(args: string[], flags: Flags): Promise<void> {
   } catch (error) {
     progress.fail();
     throw error;
+  }
+}
+
+/**
+ * `build --watch` — rebuild the selected local addons until interrupted.
+ *
+ * stdout gets one line per completed rebuild, so a redirected stdout stays a
+ * log of what changed; stderr gets the watching line and every rebuild error.
+ * A rebuild failure does not stop watching, and the process exits 0 on
+ * SIGINT/SIGTERM: stopping the watcher is not a failed build.
+ *
+ * `--no-redscripts` is not forwarded: watch already skips the stage without
+ * touching its output, while the flag would mean skipping *and dropping* it.
+ * `--no-browser` is not forwarded either: watch always takes the preserve path.
+ */
+async function runWatch(
+  dir: string | undefined,
+  filters: string[] | undefined,
+  flags: Flags,
+): Promise<void> {
+  const progress = progressReporter(flags);
+  const handle = await watchProject(resolve(dir ?? process.cwd()), {
+    filter: filters,
+    progress,
+    verbose: flags.verbose === true,
+    onWatching(names) {
+      process.stderr.write(`watching ${plural(names.length, 'addon')}: ${names.join(', ')}\n`);
+    },
+    onRebuilt(names) {
+      process.stdout.write(`rebuilt ${plural(names.length, 'resource')}: ${names.join(', ')}\n`);
+    },
+    onBuildError(error) {
+      progress.fail();
+      const detail = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`cybermp: ${detail}\n`);
+    },
+  });
+
+  const stop = (): void => {
+    void handle.close();
+  };
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+  try {
+    await handle.closed;
+  } finally {
+    process.off('SIGINT', stop);
+    process.off('SIGTERM', stop);
   }
 }
 
