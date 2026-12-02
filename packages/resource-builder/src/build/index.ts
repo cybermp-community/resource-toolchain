@@ -9,9 +9,9 @@
  *    resolved so a missing or unverifiable one fails early with a `cybermp
  *    install` hint;
  * 1. resolution — local, npm and release addons, ordered by `requires`; a
- *    `--filter` that names no resolved addon is refused (`build.unknown-filter`),
- *    and one that names a resolved-but-disabled addon is refused with the same
- *    code and a message that says it is disabled;
+ *    `--filter` entry that names no resolved addon is refused
+ *    (`build.unknown-filter`), and one that names a resolved-but-disabled addon
+ *    is refused with the same code and a message that says it is disabled;
  * 2. cleanup — only the directories the ownership registry names are removed;
  *    with `--no-browser` a built `browser/` is moved aside first and restored
  *    after the build, so a server-only iteration keeps the UI;
@@ -56,6 +56,7 @@ import {
 } from '../redscripts/build.js';
 import { type CompilerPlatform, resolveCompiler } from '../redscripts/compiler.js';
 import { writeResourceList } from '../serverToml.js';
+import { selectAddons } from './filter.js';
 import { assertSourceManifestSupported, buildLocalAddon } from './local.js';
 
 /** Name of the project's server configuration file, relative to the root. */
@@ -77,8 +78,8 @@ const CORE_ADDON_NAME = 'core';
 
 /** Flags accepted by `buildProject`; only `filter` and `noBrowser` act today. */
 export interface BuildOptions {
-  /** Build only the addon whose resource name matches exactly. */
-  filter?: string;
+  /** Build only the named addons — one name or a comma-separated list. */
+  filter?: string | string[];
   /** Skip the browser (CEF) build of local addons; an existing `browser/` is kept. */
   noBrowser?: boolean;
   /** Skip the redscripts stage — no compile, no `final_redscripts` in the list. */
@@ -131,26 +132,10 @@ async function runBuildProject(root: string, options: BuildOptions): Promise<Bui
   const { config, addons, ordered } = await resolveProject(root);
   progress?.stage(`resolved ${ordered.length} addons`);
 
-  // A filter that names nothing is a bad invocation, not a build that quietly
-  // did nothing: the user asked for one addon and would otherwise read
-  // `built 0 resources` as success. Name the known set so a typo is obvious;
-  // an addon that is resolved but disabled is a different mistake (the name is
-  // right, `addons.disabled` keeps it out of the build) and says so instead.
-  if (options.filter !== undefined && !ordered.some((addon) => addon.name === options.filter)) {
-    const disabled = addons.some((addon) => addon.name === options.filter);
-    throw new BuilderError(
-      'build.unknown-filter',
-      disabled
-        ? `\`--filter=${options.filter}\` names an addon disabled by an ` +
-            '`addons.disabled` entry; remove it from that list to build it'
-        : `\`--filter=${options.filter}\` matches no addon; known resources: ${listNames(ordered)}`,
-    );
-  }
-
-  const selected =
-    options.filter === undefined
-      ? ordered
-      : ordered.filter((addon) => addon.name === options.filter);
+  // Resolve the requested subset before anything is deleted or written: an
+  // unknown or disabled name is a bad invocation, not a build that quietly did
+  // nothing (`selectAddons` reports `build.unknown-filter`).
+  const selected = selectAddons(addons, ordered, options.filter);
 
   // Validate what this run will act on before anything is deleted or written:
   // a settings clash is a project error, not a broken tree to clean up after.
@@ -607,11 +592,6 @@ async function moveDirectory(from: string, to: string): Promise<void> {
     await cp(from, to, { recursive: true });
     await rm(from, { recursive: true, force: true });
   }
-}
-
-/** The known resource names, for a message that makes a typo obvious. */
-function listNames(addons: readonly ResolvedAddon[]): string {
-  return addons.length === 0 ? '(none)' : addons.map((addon) => addon.name).join(', ');
 }
 
 /**

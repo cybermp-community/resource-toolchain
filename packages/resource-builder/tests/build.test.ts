@@ -104,6 +104,18 @@ it('keeps the full resource list and untouched directories on a filtered build',
   expect(existsSync(join(FIXTURE, 'resources/gamemode/client.js'))).toBe(true);
 });
 
+it('builds every addon named by a filter list and leaves the full resource list', async () => {
+  const FIXTURE = copyProject('filter-list');
+  await buildProject(FIXTURE, { filter: ['hud', 'gamemode'] });
+
+  expect(readResourceList(readFileSync(join(FIXTURE, 'server.toml'), 'utf8')).names).toEqual([
+    'gamemode',
+    'hud',
+  ]);
+  expect(existsSync(join(FIXTURE, 'resources/hud/client.js'))).toBe(true);
+  expect(existsSync(join(FIXTURE, 'resources/gamemode/client.js'))).toBe(true);
+});
+
 it('does not report path.missing for source addons with build entries', async () => {
   const FIXTURE = copyProject('source-check');
   const r = await checkProject(FIXTURE);
