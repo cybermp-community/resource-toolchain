@@ -19,7 +19,7 @@
  * (`build.watch-target`); without one it is simply not watched. A selection
  * that leaves no local target at all is refused with the same code.
  */
-import { existsSync, watch, type FSWatcher } from 'node:fs';
+import { existsSync, realpathSync, watch, type FSWatcher } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { ResolvedAddon } from '../../addons/types.js';
 import { BuilderError } from '../../errors.js';
@@ -42,7 +42,7 @@ export interface WatchOptions {
   filter?: string | string[];
   /** Optional reporter for resolution, per-addon stages and rebuild progress. */
   progress?: ProgressReporter;
-  /** Stream local addons' browser build command output to stderr. */
+  /** Forwarded to {@link buildProject} for the stages a rebuild runs. */
   verbose?: boolean;
   /** Quiet period in milliseconds before a burst becomes a rebuild. Default: 150. */
   debounceMs?: number;
@@ -204,8 +204,26 @@ export function selectWatchTargets(
 
 /** Refuse a project watch cannot write a resource list for; same message as the build. */
 function requireServerToml(root: string): void {
-  if (existsSync(join(root, SERVERTOML_FILENAME))) return;
-  throw new BuilderError('serverToml.missing', `missing \`${SERVERTOML_FILENAME}\` in \`${root}\``);
+  const realRoot = realProjectRoot(root);
+  if (existsSync(join(realRoot, SERVERTOML_FILENAME))) return;
+  throw new BuilderError(
+    'serverToml.missing',
+    `missing \`${SERVERTOML_FILENAME}\` in \`${realRoot}\``,
+  );
+}
+
+/**
+ * Resolve symlinks in a project root, so a message names the same path a build
+ * resolves. An unresolvable root (it does not exist yet) keeps the lexical
+ * path; `existsSync` reports the missing file anyway.
+ */
+function realProjectRoot(root: string): string {
+  const resolved = resolve(root);
+  try {
+    return realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
 }
 
 /** Close every watcher; teardown must not fail because one was already closed. */

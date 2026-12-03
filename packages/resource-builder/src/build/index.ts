@@ -189,6 +189,11 @@ async function runBuildProject(root: string, options: BuildOptions): Promise<Bui
     // deletes the output of an addon it left alone. An empty filter is no
     // filter, and `keepRedscripts` additionally preserves the generated name so
     // the skipped stage can leave the previous compile in place.
+    //
+    // With `keepRedscripts` and no filter, cleanup is limited to the selected
+    // addons so the generated redscripts directory survives. The trade-off is
+    // that a removed addon's stale directory is not cleaned here either; it is
+    // left for a normal build, which cleans everything it owns.
     cleanOwnedDirs(
       registryPath,
       config.resourcesDir,
@@ -254,7 +259,7 @@ async function runBuildProject(root: string, options: BuildOptions): Promise<Bui
  */
 export function redscriptsStageRuns(
   config: ProjectConfig,
-  options: { noRedscripts?: boolean; keepRedscripts?: boolean } = {},
+  options: Pick<BuildOptions, 'noRedscripts' | 'keepRedscripts'> = {},
 ): boolean {
   if (options.noRedscripts === true || options.keepRedscripts === true) return false;
   return config.redscripts.enabled;

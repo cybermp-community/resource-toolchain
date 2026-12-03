@@ -190,3 +190,49 @@ it('reports a rebuild failure and keeps watching', async () => {
     await handle.close();
   }
 });
+
+it('keeps watching when the initial rebuild fails, then rebuilds on recovery', async () => {
+  const dir = copyProject('startup-failure');
+  const manifest = join(dir, 'addons/hud/package.json');
+  const original = readFileSync(manifest, 'utf8');
+  const broken = JSON.parse(original) as { cybermp: Record<string, unknown> };
+  broken.cybermp['build'] = { client: 'nope' };
+  writeFileSync(manifest, `${JSON.stringify(broken, null, 2)}\n`);
+
+  const watching: string[][] = [];
+  const rebuilt: string[][] = [];
+  const errors: unknown[] = [];
+  const handle = await watchProject(dir, {
+    debounceMs: 20,
+    onWatching: (names) => watching.push([...names]),
+    onRebuilt: (names) => rebuilt.push([...names]),
+    onBuildError: (error) => errors.push(error),
+  });
+
+  try {
+    expect(watching).toEqual([['gamemode', 'hud']]);
+    expect(errors).toHaveLength(1);
+    expect(String((errors[0] as Error).message)).toContain('build.bad-config');
+    expect(rebuilt).toEqual([]);
+
+    writeFileSync(manifest, original);
+    writeFileSync(join(dir, 'addons/hud/client/src/index.ts'), "console.log('recovered');\n");
+    await waitFor(() => rebuilt.length === 1);
+    expect(rebuilt[0]).toEqual(['hud']);
+  } finally {
+    await handle.close();
+  }
+});
+
+it('closes idempotently and resolves closed', async () => {
+  const dir = copyProject('close');
+  const handle = await watchProject(dir, { debounceMs: 20 });
+
+  try {
+    await handle.close();
+    await expect(handle.closed).resolves.toBeUndefined();
+    await handle.close();
+  } finally {
+    await handle.close();
+  }
+});
