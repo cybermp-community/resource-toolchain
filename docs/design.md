@@ -151,6 +151,48 @@ own fails with `*.not-owned` instead of being overwritten.
 downloading or touching the network, so it can gate CI. It must be run with the
 same switches as the build it checks (`--no-redscripts`).
 
+## Watch
+
+`cybermp build --watch` is a loop over the build pipeline: each change burst
+runs one filtered `buildProject` call for the local addons it touched. Watch
+resolves the project once, validates the targets, rebuilds once immediately and
+then arms a recursive `fs.watch` on each target directory. Those native events
+are the only mechanism — there is no polling fallback, so on a filesystem that
+drops them, `cybermp build` remains the fallback.
+
+The rebuild writes `resources/<name>`, which is where
+`@cybermp-community/hotreload` looks for a changed addon to restart it. The
+builder never restarts the server itself: it only updates the resources the
+server loads.
+
+Only local addons have sources in the project, so only they can be watched.
+Without `--filter`, every local addon is a target; an explicit filter narrows
+the set. A filter that names an npm or release addon is refused with
+`build.watch-target`, because the request cannot be honoured — those addons are
+never watched. The same code covers a selection with no local addon left in it.
+
+Three options make the rebuild partial:
+
+- `noBrowser: true` skips the CEF stage. The build moves an existing
+  `resources/<name>/browser` aside and restores it, so scripts can be rebuilt
+  while the last UI keeps loading.
+- `keepRedscripts: true` skips the redscripts stage without claiming, writing or
+  dropping its output. `noRedscripts` is not the right switch: it means skip
+  *and drop* `final_redscripts` from the resource list, which a rebuild that
+  leaves `server.toml` alone cannot express. `.reds` edits still trigger a
+  rebuild, since the watcher observes the whole addon directory, but the stage
+  does not run; redscripts need a full build.
+- `writeProjectFiles: false` leaves `server.toml` and `.addons.json` as the last
+  full build wrote them. Watch changes resource contents, never the resource
+  set, so neither file has anything new to record, and the list this rebuild
+  computes omits the redscripts entry the skipped stage left in place. A full
+  build before watching, and again after the addon set or order changes, is what
+  keeps them current.
+
+A failed rebuild is reported and watching continues. Closing the watcher stops
+every `fs.watch`, awaits an in-flight rebuild and resolves; Ctrl+C takes that
+path and exits without treating the stop as a failed build.
+
 ## Redscripts
 
 `.reds` sources from every addon are compiled into one `final.redscripts`. A

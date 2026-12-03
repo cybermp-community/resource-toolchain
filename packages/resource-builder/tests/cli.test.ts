@@ -5,7 +5,7 @@
  * so the suite runs against what `npm i -g` would actually execute; build the
  * package before running it (`pnpm --dir packages/resource-builder build`).
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import {
   cpSync,
   existsSync,
@@ -14,6 +14,7 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -27,6 +28,7 @@ import { writeFakeBinary } from './fixtures/fakeBinary.js';
 
 const CLI = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const PROJECT_BASIC = fileURLToPath(new URL('./fixtures/project-basic', import.meta.url));
+const NPM_FIXTURE = fileURLToPath(new URL('./fixtures/project-npm', import.meta.url));
 /** Preload that fakes a terminal and makes every inquirer prompt cancel. */
 const CANCEL_LOADER = fileURLToPath(
   new URL('./fixtures/promptCancelLoader.mjs', import.meta.url),
@@ -53,6 +55,47 @@ function copyProject(label: string): string {
 /** Run the CLI with `args`; `cwd` lets a test rely on the directory default. */
 function run(args: string[], cwd?: string, env: NodeJS.ProcessEnv = process.env) {
   return spawnSync('node', [CLI, ...args], { encoding: 'utf8', cwd, env });
+}
+
+const active: ChildProcess[] = [];
+
+afterEach(() => {
+  for (const child of active.splice(0)) {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+  }
+});
+
+function spawnCli(args: string[], cwd: string) {
+  const child = spawn('node', [CLI, ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+  active.push(child);
+  let stdout = '';
+  let stderr = '';
+  child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+    stdout += chunk;
+  });
+  child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+    stderr += chunk;
+  });
+  const exit = new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)));
+  return {
+    child,
+    get stdout() {
+      return stdout;
+    },
+    get stderr() {
+      return stderr;
+    },
+    exit,
+  };
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 20000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error('timed out waiting for the CLI');
 }
 
 /**
@@ -170,15 +213,101 @@ it('fails a build whose filter names no addon', () => {
   expect(existsSync(join(FILTER_FIXTURE, 'resources'))).toBe(false);
 });
 
-it('refuses --watch as a usage error instead of building once', () => {
+it('watch builds once and rebuilds an addon on save', async () => {
   const WATCH_FIXTURE = copyProject('watch');
-  const r = run(['build', '--watch'], WATCH_FIXTURE);
+  const watch = spawnCli(['build', '--watch'], WATCH_FIXTURE);
 
+  try {
+    await waitFor(() => watch.stderr.includes('watching 2 addons: gamemode, hud'));
+    expect(watch.stdout).toContain('rebuilt 2 resources: gamemode, hud');
+
+    const serverBefore = readFileSync(join(WATCH_FIXTURE, 'server.toml'));
+    const source = join(WATCH_FIXTURE, 'addons/hud/client/src/index.ts');
+    const temp = `${source}.tmp`;
+    writeFileSync(temp, "console.log('hud client watched');\n");
+    rmSync(source, { force: true });
+    renameSync(temp, source);
+
+    await waitFor(() => watch.stdout.includes('rebuilt 1 resource: hud'));
+    expect(readFileSync(join(WATCH_FIXTURE, 'resources/hud/client.js'), 'utf8')).toContain(
+      'hud client watched',
+    );
+    expect(readFileSync(join(WATCH_FIXTURE, 'server.toml'))).toEqual(serverBefore);
+
+    if (process.platform === 'win32') {
+      watch.child.kill();
+      await watch.exit;
+    } else {
+      watch.child.kill('SIGINT');
+      expect(await watch.exit).toBe(0);
+    }
+  } finally {
+    if (watch.child.exitCode === null && watch.child.signalCode === null) watch.child.kill();
+  }
+}, 40000);
+
+it('watch ignores --no-redscripts instead of deleting the generated resource', async () => {
+  const WATCH_FIXTURE = copyProject('watch-no-redscripts');
+  const generated = join(WATCH_FIXTURE, 'resources/final_redscripts');
+  mkdirSync(generated, { recursive: true });
+  writeFileSync(join(generated, 'final.redscripts'), 'stale\n');
+  mkdirSync(join(WATCH_FIXTURE, '.cybermp'), { recursive: true });
+  writeFileSync(
+    join(WATCH_FIXTURE, '.cybermp/built.json'),
+    `${JSON.stringify([{ name: 'final_redscripts', owner: 'redscripts' }])}\n`,
+  );
+
+  const watch = spawnCli(['build', '--watch', '--no-redscripts'], WATCH_FIXTURE);
+  try {
+    await waitFor(() => watch.stderr.includes('watching 2 addons: gamemode, hud'));
+    writeFileSync(
+      join(WATCH_FIXTURE, 'addons/hud/client/src/index.ts'),
+      "console.log('hud no-redscripts');\n",
+    );
+    await waitFor(() => watch.stdout.includes('rebuilt 1 resource: hud'));
+    expect(existsSync(join(generated, 'final.redscripts'))).toBe(true);
+  } finally {
+    watch.child.kill();
+    await watch.exit;
+  }
+}, 40000);
+
+it('one-shot build accepts a filter list', () => {
+  const FILTER_FIXTURE = copyProject('filter-list');
+  const r = run(['build', '--filter=gamemode,hud'], FILTER_FIXTURE);
+  expect(r.status).toBe(0);
+  expect(r.stdout).toContain('gamemode');
+  expect(r.stdout).toContain('hud');
+});
+
+it('rejects an empty --filter entry as a usage error', () => {
+  const FILTER_FIXTURE = copyProject('filter-empty');
+  const r = run(['build', '--filter=hud,'], FILTER_FIXTURE);
   expect(r.status).toBe(2);
-  expect(r.stderr).toContain('--watch');
-  expect(r.stderr).toContain('not available yet');
+  expect(r.stderr).toContain('--filter');
   expect(r.stderr).toContain('Usage:');
-  expect(existsSync(join(WATCH_FIXTURE, 'resources'))).toBe(false);
+});
+
+it('watch refuses a filter that names an npm addon', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'cybermp-cli-watch-npm-')));
+  created.push(dir);
+  cpSync(NPM_FIXTURE, dir, { recursive: true, verbatimSymlinks: true });
+  writeFileSync(join(dir, 'server.toml'), 'resources = []\n');
+
+  const r = run(['build', '--watch', '--filter=hud'], dir);
+  expect(r.status).toBe(1);
+  expect(r.stderr).toContain('build.watch-target');
+});
+
+it('watch refuses a project with no local addons and no filter', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'cybermp-cli-watch-empty-')));
+  created.push(dir);
+  cpSync(NPM_FIXTURE, dir, { recursive: true, verbatimSymlinks: true });
+  writeFileSync(join(dir, 'server.toml'), 'resources = []\n');
+
+  const r = run(['build', '--watch'], dir);
+  expect(r.status).toBe(1);
+  expect(r.stderr).toContain('build.watch-target');
 });
 
 it('exits 1 and prints the code when check finds a stale server.toml', () => {

@@ -58,6 +58,13 @@ function withAddons(root: string, overrides: Record<string, unknown>): void {
   writeFileSync(path, `${JSON.stringify({ ...config, addons: { ...addons, ...overrides } }, null, 2)}\n`);
 }
 
+/** Replace the fixture copy's `redscripts` config table. */
+function withRedscripts(root: string, redscripts: Record<string, unknown>): void {
+  const path = join(root, 'cybermp.config.json');
+  const config = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+  writeFileSync(path, `${JSON.stringify({ ...config, redscripts }, null, 2)}\n`);
+}
+
 it('builds a project end to end', async () => {
   const FIXTURE = copyProject('end-to-end');
   await buildProject(FIXTURE, {});
@@ -102,6 +109,134 @@ it('keeps the full resource list and untouched directories on a filtered build',
   expect(readdirSync(join(FIXTURE, 'resources')).sort()).toEqual(['gamemode', 'hud']);
   // The unselected addon's output was not deleted by the filtered build.
   expect(existsSync(join(FIXTURE, 'resources/gamemode/client.js'))).toBe(true);
+});
+
+it('builds every addon named by a filter list and leaves the full resource list', async () => {
+  const FIXTURE = copyProject('filter-list');
+  await buildProject(FIXTURE, { filter: ['hud', 'gamemode'] });
+
+  expect(readResourceList(readFileSync(join(FIXTURE, 'server.toml'), 'utf8')).names).toEqual([
+    'gamemode',
+    'hud',
+  ]);
+  expect(existsSync(join(FIXTURE, 'resources/hud/client.js'))).toBe(true);
+  expect(existsSync(join(FIXTURE, 'resources/gamemode/client.js'))).toBe(true);
+});
+
+it('treats a one-name filter list as a filter, not as no filter', async () => {
+  const FIXTURE = copyProject('filter-one-shot');
+  await buildProject(FIXTURE, {});
+  const bundle = join(FIXTURE, 'resources/gamemode/client.js');
+  const gamemode = readFileSync(bundle);
+  const { mtimeMs } = statSync(bundle);
+
+  await buildProject(FIXTURE, { filter: ['hud'] });
+
+  // A one-name list selects `hud`; it does not mean "no filter", so the
+  // unselected addon's bundle is not rewritten. The bytes alone cannot tell a
+  // rebuild from a copy (the fixture bundles deterministically), so the mtime
+  // is the part that distinguishes filtered from unfiltered.
+  expect(readFileSync(bundle)).toEqual(gamemode);
+  expect(statSync(bundle).mtimeMs).toBe(mtimeMs);
+  expect(existsSync(join(FIXTURE, 'resources/hud/client.js'))).toBe(true);
+});
+
+it('treats an empty filter list as no filter for cleanup', async () => {
+  const FIXTURE = copyProject('empty-filter-cleanup');
+  const ghost = join(FIXTURE, 'resources/ghost');
+  mkdirSync(ghost, { recursive: true });
+  mkdirSync(join(FIXTURE, '.cybermp'), { recursive: true });
+  writeFileSync(
+    join(FIXTURE, '.cybermp/built.json'),
+    JSON.stringify([
+      { name: 'ghost', owner: 'addon' },
+      { name: 'gamemode', owner: 'addon' },
+      { name: 'hud', owner: 'addon' },
+    ]),
+  );
+
+  await buildProject(FIXTURE, { filter: [] });
+
+  expect(existsSync(ghost)).toBe(false);
+});
+
+it('skips the redscripts stage under keepRedscripts instead of failing on a missing baseline', async () => {
+  const FIXTURE = copyProject('keep-redscripts');
+  withRedscripts(FIXTURE, { enabled: true });
+
+  await buildProject(FIXTURE, { keepRedscripts: true, writeProjectFiles: false });
+
+  expect(existsSync(join(FIXTURE, 'resources/final_redscripts'))).toBe(false);
+  expect(existsSync(join(FIXTURE, 'resources/hud/client.js'))).toBe(true);
+
+  const SECOND = copyProject('keep-redscripts-baseline');
+  withRedscripts(SECOND, { enabled: true });
+  const error = await failure(buildProject(SECOND));
+  expect(error.code).toBe('redscripts.baseline-missing');
+});
+
+it('preserves a claimed generated directory through cleanup under keepRedscripts', async () => {
+  const FIXTURE = copyProject('keep-redscripts-claim');
+  const generated = join(FIXTURE, 'resources/final_redscripts');
+  mkdirSync(generated, { recursive: true });
+  writeFileSync(join(generated, 'final.redscripts'), 'stale\n');
+  mkdirSync(join(FIXTURE, '.cybermp'), { recursive: true });
+  writeFileSync(
+    join(FIXTURE, '.cybermp/built.json'),
+    `${JSON.stringify([{ name: 'final_redscripts', owner: 'redscripts' }])}\n`,
+  );
+
+  await buildProject(FIXTURE, { keepRedscripts: true, writeProjectFiles: false });
+
+  expect(readFileSync(join(generated, 'final.redscripts'), 'utf8')).toBe('stale\n');
+  expect(JSON.parse(readFileSync(join(FIXTURE, '.cybermp/built.json'), 'utf8'))).toContainEqual({
+    name: 'final_redscripts',
+    owner: 'redscripts',
+  });
+});
+
+it('leaves server.toml and .addons.json byte-identical when project writes are off', async () => {
+  const FIXTURE = copyProject('watch-writes');
+  await buildProject(FIXTURE, {});
+  const serverBefore = readFileSync(join(FIXTURE, 'server.toml'));
+  const addonsBefore = readFileSync(join(FIXTURE, '.cybermp/.addons.json'));
+
+  await buildProject(FIXTURE, { keepRedscripts: true, writeProjectFiles: false });
+
+  expect(readFileSync(join(FIXTURE, 'server.toml'))).toEqual(serverBefore);
+  expect(readFileSync(join(FIXTURE, '.cybermp/.addons.json'))).toEqual(addonsBefore);
+});
+
+it('skips the redscripts output-name clash under keepRedscripts', async () => {
+  const FIXTURE = copyProject('keep-redscripts-clash');
+  withRedscripts(FIXTURE, { enabled: true, output: 'hud' });
+
+  await buildProject(FIXTURE, { keepRedscripts: true, writeProjectFiles: false });
+
+  const SECOND = copyProject('keep-redscripts-clash-full');
+  withRedscripts(SECOND, { enabled: true, output: 'hud' });
+  const error = await failure(buildProject(SECOND));
+  expect(error.code).toBe('config.bad-value');
+});
+
+it('lets noRedscripts win over keepRedscripts for a claimed generated directory', async () => {
+  const FIXTURE = copyProject('keep-redscripts-precedence');
+  const generated = join(FIXTURE, 'resources/final_redscripts');
+  mkdirSync(generated, { recursive: true });
+  writeFileSync(join(generated, 'final.redscripts'), 'stale\n');
+  mkdirSync(join(FIXTURE, '.cybermp'), { recursive: true });
+  writeFileSync(
+    join(FIXTURE, '.cybermp/built.json'),
+    `${JSON.stringify([{ name: 'final_redscripts', owner: 'redscripts' }])}\n`,
+  );
+
+  await buildProject(FIXTURE, {
+    keepRedscripts: true,
+    noRedscripts: true,
+    writeProjectFiles: false,
+  });
+
+  expect(existsSync(generated)).toBe(false);
 });
 
 it('does not report path.missing for source addons with build entries', async () => {

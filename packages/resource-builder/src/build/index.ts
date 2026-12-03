@@ -9,9 +9,9 @@
  *    resolved so a missing or unverifiable one fails early with a `cybermp
  *    install` hint;
  * 1. resolution — local, npm and release addons, ordered by `requires`; a
- *    `--filter` that names no resolved addon is refused (`build.unknown-filter`),
- *    and one that names a resolved-but-disabled addon is refused with the same
- *    code and a message that says it is disabled;
+ *    `--filter` entry that names no resolved addon is refused
+ *    (`build.unknown-filter`), and one that names a resolved-but-disabled addon
+ *    is refused with the same code and a message that says it is disabled;
  * 2. cleanup — only the directories the ownership registry names are removed;
  *    with `--no-browser` a built `browser/` is moved aside first and restored
  *    after the build, so a server-only iteration keeps the UI;
@@ -26,10 +26,12 @@
  *    directory is claimed in the ownership registry, and a missing baseline, a
  *    disabled-but-present source, a foreign directory and a compile failure all
  *    fail the build with their own stable code; a stage that is skipped or
- *    disabled gives the directory back instead of leaving a stale copy;
+ *    disabled gives the directory back instead of leaving a stale copy, while
+ *    `keepRedscripts` skips without claiming, writing or dropping anything;
  * 7. `server.toml` — the `resources` array is replaced with `final_redscripts`
  *    first (when that stage ran) followed by the ordered addons and then
- *    `addons.extraResources`;
+ *    `addons.extraResources`; `writeProjectFiles: false` skips this stage and
+ *    the next one;
  * 8. `.addons.json` — the resolved addons (name, version, source, requires)
  *    are written into the work directory.
  */
@@ -56,6 +58,7 @@ import {
 } from '../redscripts/build.js';
 import { type CompilerPlatform, resolveCompiler } from '../redscripts/compiler.js';
 import { writeResourceList } from '../serverToml.js';
+import { normalizeFilter, selectAddons } from './filter.js';
 import { assertSourceManifestSupported, buildLocalAddon } from './local.js';
 
 /** Name of the project's server configuration file, relative to the root. */
@@ -75,14 +78,25 @@ const CORE_SOURCES_PATH = ['data', 'cybermp_core', 'files', 'src_scripts'];
 /** The addon name the core's `.reds` sources are attributed to. */
 const CORE_ADDON_NAME = 'core';
 
-/** Flags accepted by `buildProject`; only `filter` and `noBrowser` act today. */
+/** Flags accepted by `buildProject`. */
 export interface BuildOptions {
-  /** Build only the addon whose resource name matches exactly. */
-  filter?: string;
+  /** Build only the named addons — one name or a comma-separated list. */
+  filter?: string | string[];
   /** Skip the browser (CEF) build of local addons; an existing `browser/` is kept. */
   noBrowser?: boolean;
   /** Skip the redscripts stage — no compile, no `final_redscripts` in the list. */
   noRedscripts?: boolean;
+  /**
+   * Skip the redscripts stage without claiming, writing or dropping anything:
+   * a previous `final_redscripts` and its registry claim survive untouched.
+   * `noRedscripts` wins over this flag for library callers.
+   */
+  keepRedscripts?: boolean;
+  /**
+   * `false` skips stages 7 (`server.toml`) and 8 (`.addons.json`), leaving both
+   * files exactly as the last full build wrote them.
+   */
+  writeProjectFiles?: boolean;
   /** Optional reporter for resolution, per-addon stages, redscripts and server.toml. */
   progress?: ProgressReporter;
   /** Stream local addons' browser build command output to stderr. */
@@ -131,26 +145,10 @@ async function runBuildProject(root: string, options: BuildOptions): Promise<Bui
   const { config, addons, ordered } = await resolveProject(root);
   progress?.stage(`resolved ${ordered.length} addons`);
 
-  // A filter that names nothing is a bad invocation, not a build that quietly
-  // did nothing: the user asked for one addon and would otherwise read
-  // `built 0 resources` as success. Name the known set so a typo is obvious;
-  // an addon that is resolved but disabled is a different mistake (the name is
-  // right, `addons.disabled` keeps it out of the build) and says so instead.
-  if (options.filter !== undefined && !ordered.some((addon) => addon.name === options.filter)) {
-    const disabled = addons.some((addon) => addon.name === options.filter);
-    throw new BuilderError(
-      'build.unknown-filter',
-      disabled
-        ? `\`--filter=${options.filter}\` names an addon disabled by an ` +
-            '`addons.disabled` entry; remove it from that list to build it'
-        : `\`--filter=${options.filter}\` matches no addon; known resources: ${listNames(ordered)}`,
-    );
-  }
-
-  const selected =
-    options.filter === undefined
-      ? ordered
-      : ordered.filter((addon) => addon.name === options.filter);
+  // Resolve the requested subset before anything is deleted or written: an
+  // unknown or disabled name is a bad invocation, not a build that quietly did
+  // nothing (`selectAddons` reports `build.unknown-filter`).
+  const selected = selectAddons(addons, ordered, options.filter);
 
   // Validate what this run will act on before anything is deleted or written:
   // a settings clash is a project error, not a broken tree to clean up after.
@@ -188,11 +186,20 @@ async function runBuildProject(root: string, options: BuildOptions): Promise<Bui
 
     // Stage 2: remove only the directories the builder owns — and, on a filtered
     // build, only the ones it is about to rebuild, so a partial build never
-    // deletes the output of an addon it left alone.
+    // deletes the output of an addon it left alone. An empty filter is no
+    // filter, and `keepRedscripts` additionally preserves the generated name so
+    // the skipped stage can leave the previous compile in place.
+    //
+    // With `keepRedscripts` and no filter, cleanup is limited to the selected
+    // addons so the generated redscripts directory survives. The trade-off is
+    // that a removed addon's stale directory is not cleaned here either; it is
+    // left for a normal build, which cleans everything it owns.
     cleanOwnedDirs(
       registryPath,
       config.resourcesDir,
-      options.filter === undefined ? undefined : new Set(selected.map((addon) => addon.name)),
+      normalizeFilter(options.filter).length === 0 && options.keepRedscripts !== true
+        ? undefined
+        : new Set(selected.map((addon) => addon.name)),
     );
 
     // Stages 3 and 4: materialize every selected addon, then build the source
@@ -224,14 +231,17 @@ async function runBuildProject(root: string, options: BuildOptions): Promise<Bui
   // Stage 7: rewrite the `resources` array with the FULL ordered list, led by
   // `final_redscripts` when this run produced it. A filtered build rebuilds
   // only a subset; it must not drop the addons it left alone from the server's
-  // load order.
+  // load order. `writeProjectFiles: false` (watch) leaves the last full
+  // build's file untouched — the computed list still goes into the report.
   const resources = plannedResources(config, ordered, options);
-  progress?.stage('writing server.toml');
-  await writeServerToml(config.root, resources);
+  if (options.writeProjectFiles !== false) {
+    progress?.stage('writing server.toml');
+    await writeServerToml(config.root, resources);
+  }
 
   // Stage 8: record the resolved addons for reproducibility and diagnostics —
   // the whole ordered list, not just the subset this run rebuilt.
-  await writeAddonsJson(config.workDir, ordered);
+  if (options.writeProjectFiles !== false) await writeAddonsJson(config.workDir, ordered);
 
   progress?.done(`built ${selected.length} resource${selected.length === 1 ? '' : 's'}`);
 
@@ -244,19 +254,24 @@ async function runBuildProject(root: string, options: BuildOptions): Promise<Bui
  * The one place the decision is made: the stage, the `resources` list and
  * `checkProject` all ask this question, so a build and a check of the same
  * project can never disagree about whether the resource belongs in
- * `server.toml`.
+ * `server.toml`. `keepRedscripts` is a skip like `noRedscripts`: the stage does
+ * not run, so a `redscripts.output` clash is irrelevant to this build.
  */
 export function redscriptsStageRuns(
   config: ProjectConfig,
-  options: { noRedscripts?: boolean } = {},
+  options: Pick<BuildOptions, 'noRedscripts' | 'keepRedscripts'> = {},
 ): boolean {
-  return options.noRedscripts !== true && config.redscripts.enabled;
+  if (options.noRedscripts === true || options.keepRedscripts === true) return false;
+  return config.redscripts.enabled;
 }
 
 /**
  * The resource names a build writes to `server.toml`, in load order: the
  * generated scripts when the stage runs, then every addon, then
  * `addons.extraResources`.
+ *
+ * Both skip flags omit the generated name; `keepRedscripts` skips the stage
+ * without dropping its output, so the previous compile stays on disk.
  *
  * Pure — no compile, no compiler resolution, no filesystem access — so
  * `checkProject` can compute the same list the build would write without
@@ -265,7 +280,7 @@ export function redscriptsStageRuns(
 export function plannedResources(
   config: ProjectConfig,
   addons: ResolvedAddon[],
-  options: { noRedscripts?: boolean } = {},
+  options: Pick<BuildOptions, 'noRedscripts' | 'keepRedscripts'> = {},
 ): string[] {
   return [
     ...(redscriptsStageRuns(config, options) ? [config.redscripts.output] : []),
@@ -287,14 +302,15 @@ export function plannedResources(
  * that skips the stage — `--no-redscripts`, `redscripts.enabled: false` — never
  * acts on the name, so a project whose redscripts are broken must still build
  * with the stage switched off. The flag is the escape hatch, not a config
- * repair.
+ * repair. `keepRedscripts` skips the stage without dropping its output, so a
+ * clash is not checked either.
  *
  * Errors: `config.bad-value`.
  */
 export function validateProjectSettings(
   config: ProjectConfig,
   addons: ResolvedAddon[],
-  options: { noRedscripts?: boolean } = {},
+  options: Pick<BuildOptions, 'noRedscripts' | 'keepRedscripts'> = {},
 ): void {
   if (!redscriptsStageRuns(config, options)) return;
   rejectOutputNameClash(config.redscripts.output, addons, config.addons.extraResources);
@@ -321,7 +337,9 @@ interface BaselinePlan {
  * and a hand-written `resources/final_redscripts/` is never overwritten.
  *
  * Every run that does not produce the resource gives its claim back
- * (`dropOwnedDir`). The registry records the owner, so a drop never deletes a
+ * (`dropOwnedDir`) — except a `keepRedscripts` run, which never touches the
+ * registry and leaves the previous compile exactly as it was. The registry
+ * records the owner, so a drop never deletes a
  * directory another stage owns — an addon copy that happens to carry the same
  * name survives. A skipped stage therefore never refuses the project: with
  * `--no-redscripts` (or `redscripts.enabled: false`) the name's clash with an
@@ -361,6 +379,14 @@ async function buildFinalRedscripts(
   if (options.noRedscripts === true) {
     progress?.stage('redscripts: skipped');
     await dropOwnedDir(registryPath, config.resourcesDir, settings.output, 'redscripts');
+    return;
+  }
+
+  // `keepRedscripts` is watch's skip: no collection, no compiler resolution, no
+  // claim and no drop — the previous build's output and registry entry stay.
+  // `noRedscripts` runs first, so the destructive flag still wins.
+  if (options.keepRedscripts === true) {
+    progress?.stage('redscripts: kept');
     return;
   }
 
@@ -607,11 +633,6 @@ async function moveDirectory(from: string, to: string): Promise<void> {
     await cp(from, to, { recursive: true });
     await rm(from, { recursive: true, force: true });
   }
-}
-
-/** The known resource names, for a message that makes a typo obvious. */
-function listNames(addons: readonly ResolvedAddon[]): string {
-  return addons.length === 0 ? '(none)' : addons.map((addon) => addon.name).join(', ');
 }
 
 /**

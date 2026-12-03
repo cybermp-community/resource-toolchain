@@ -161,7 +161,7 @@ cybermp init [dir] [--template=<name>] [--types=<community|official>] [--pm=<pm>
 cybermp create addon <name> [dir] [--realms=<client,server,shared,browser>] [--shared]
                     [--browser=<html|react|vue|svelte>]
                     [--types=<community|official|none>] [--no-install] [--pm=<pm>]
-cybermp build [dir] [--filter=<resource>] [--no-browser] [--no-redscripts]
+cybermp build [dir] [--filter=<names>] [--watch] [--no-browser] [--no-redscripts]
 cybermp check [dir] [--no-redscripts]
 cybermp add <spec> [dir] [--first|--before=<name>|--after=<name>] [--asset=<name|glob>]
              [--copy] [--pm=<pm>]
@@ -197,22 +197,34 @@ command also accepts `--yes` (accept defaults, never prompt), `--no-input`
 
 Notes on the build flags:
 
-- `--filter=<resource>` builds only the addon with that resource name. The
-  other addons stay in `server.toml`; only the selected one is rebuilt. A value
-  that names no resolved addon is `build.unknown-filter`, not a build that
-  quietly does nothing; a name that *is* resolved but sits in `addons.disabled`
-  is refused with the same code and a message that says the addon is disabled,
-  so a typo and a deliberate exclusion do not read alike.
+- `--filter=<names>` builds only the listed resources (comma-separated). The
+  other addons stay in `server.toml`; only the selected ones are rebuilt. A
+  value that names no resolved addon is `build.unknown-filter`, not a build
+  that quietly does nothing; a name that *is* resolved but sits in
+  `addons.disabled` is refused with the same code and a message that says the
+  addon is disabled, so a typo and a deliberate exclusion do not read alike.
 - `--no-browser` skips the CEF build of local addons. A `browser/` directory a
   previous build produced is kept, so the manifest and a local `cef_url` still
   point at a UI instead of a missing directory.
 - `--no-redscripts` skips the redscripts stage entirely: no compile, and
   `final_redscripts` is left out of `server.toml`. `check --no-redscripts`
   accepts a `resources` list without it.
-
-Watch mode is not available in this release: `build --watch` is a usage error
-(exit `2`) that says so, rather than building once and exiting as if it were
-watching.
+- `build --watch` rebuilds the selected local addons when their sources change.
+  The rebuild writes `resources/<name>`, where `@cybermp-community/hotreload`
+  picks the addon up to restart it; the builder never restarts the server itself.
+  Without `--filter`, every local addon is watched; with it, the comma-separated
+  list selects the targets. npm and release addons are not watched, and an
+  explicit filter naming one fails with `build.watch-target`.
+- A watch rebuild skips the browser and redscripts stages: an existing
+  `resources/<name>/browser` and `resources/final_redscripts` are left untouched.
+  `.reds` edits trigger a rebuild, but watch does not recompile them; run a full
+  build for redscripts. `--watch --no-redscripts` is accepted and ignored.
+- Watch does not rewrite `server.toml` or `.addons.json`. Run a full
+  `cybermp build` once before watching, and again after changing the addon set or
+  its order.
+- A failed rebuild is reported and watching continues. Ctrl+C stops watch
+  cleanly. Watch uses native recursive file events and has no polling fallback,
+  so on a filesystem that misses them, `cybermp build` remains the fallback.
 
 Values shared by several commands: `--pm` is one of `pnpm`, `npm`, `yarn` or
 `bun` (default: detected from the project's `packageManager` field or lockfile;
@@ -318,7 +330,8 @@ the builder from its own `devDependencies`.
 
 Output contract, because CI reads it:
 
-- `build` prints one line on stdout (`built N resources: ...`) and nothing else.
+- `build` prints one line on stdout (`built N resources: ...`) and nothing
+  else; `--watch` prints one `rebuilt …` line per completed rebuild.
 - `check` prints every issue on **stderr** as `<level> <code> <path>: <message>`
   and its one-line summary on **stdout** (`checked <dir>: N errors, M warnings`),
   so stderr stays pure diagnostics.
